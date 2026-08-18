@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import tools.jackson.databind.ObjectMapper;
 import works.bosk.boson.mapping.Nullable;
@@ -170,6 +171,12 @@ public class TestUtils {
 		String stringField
 	){}
 
+	public record IntPair(int field1, int field2) {
+		public static IntPair random(Random r) {
+			return new IntPair(r.nextInt(1000), r.nextInt(1000));
+		}
+	}
+
 	public static ParseCallbackSpec testCallback(JsonValueSpec child) {
 		long callbackNumber = callbackCounter.getAndIncrement();
 		return new ParseCallbackSpec(
@@ -210,10 +217,14 @@ public class TestUtils {
 	}
 
 	public static void writeRandomToFile(Path file, int count) throws IOException {
+		writeRandomToFile(file, count, OneOfEach::random);
+	}
+
+	public static void writeRandomToFile(Path file, int count, Function<Random, ?> generator) throws IOException {
 		System.out.println("Writing " + count + " entries to " + file.toAbsolutePath());
 		var r = new Random(123);
 		var list = Stream
-			.generate(()->OneOfEach.random(r))
+			.generate(() -> generator.apply(r))
 			.limit(count)
 			.toList();
 		var jackson = new ObjectMapper().writerWithDefaultPrettyPrinter();

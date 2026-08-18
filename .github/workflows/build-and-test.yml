@@ -137,7 +137,7 @@ jobs:
         working-directory: boson
         run: |
           java -cp "$(cat build/test-runtime-classpath.txt)" org.openjdk.jmh.Main \
-            '^works\.bosk\.boson\.ParseBenchmark\.(compiled_list|compiled_list_memory|jackson_list)$' \
+            '^works\.bosk\.boson\.ParseBenchmark\.(compiled_list|compiled_list_memory|jackson_list|compiled_list_small_memory|jackson_list_small)$' \
             -f 2 -wi 4 -i 8 -r 2 -w 2 -t 1 2>&1 | tee ../benchmark-results.txt
 
       - name: Upload benchmark results

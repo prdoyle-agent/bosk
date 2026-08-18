@@ -17,6 +17,7 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Warmup;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
+import works.bosk.boson.TestUtils.IntPair;
 import works.bosk.boson.TestUtils.JustScalars;
 import works.bosk.boson.TestUtils.Month;
 import works.bosk.boson.TestUtils.OneOfEach;
@@ -45,18 +46,22 @@ import static works.bosk.boson.mapping.TypeMap.Settings.DEFAULT;
 public class ParseBenchmark {
 	private char[] json;
 	private byte[] bigFileBytes;
+	private byte[] smallFileBytes;
 	private ObjectReader objectReader;
 	private ObjectReader listReader;
+	private ObjectReader smallListReader;
 	private ManualTest manualTest;
 	private Parser interpreter;
 	private Parser interpreterExperimental;
 	private Parser compiled;
 	private Parser compiledExperimental;
 	private Parser listParser;
+	private Parser smallListParser;
 
 	@Setup(Level.Trial)
 	public void loadBigFile() throws IOException {
 		bigFileBytes = Files.readAllBytes(Path.of(BIG_FILE).toAbsolutePath());
+		smallFileBytes = Files.readAllBytes(Path.of(SMALL_FILE).toAbsolutePath());
 	}
 
 	@Setup(Level.Iteration) // Called once per iteration
@@ -108,6 +113,14 @@ public class ParseBenchmark {
 		}
 		listReader = objectMapper.readerForListOf(OneOfEach.class);
 		listParser = CodecBuilder.using(experimentalTypeMap).buildCompiled().parserFor(experimentalTypeMap.get(listOfOneOfEach));
+
+		BoundType listOfIntPair = new BoundType(List.class, DataType.of(IntPair.class));
+		TypeScanner smallTS = new TypeScanner(DEFAULT);
+		smallTS.scan(DataType.of(IntPair.class));
+		smallTS.scan(listOfIntPair);
+		TypeMap smallTypeMap = smallTS.build();
+		smallListParser = CodecBuilder.using(smallTypeMap).buildCompiled().parserFor(smallTypeMap.get(listOfIntPair));
+		smallListReader = objectMapper.readerForListOf(IntPair.class);
 	}
 
 	@Benchmark
@@ -168,5 +181,18 @@ public class ParseBenchmark {
 		}
 	}
 
+	@Benchmark
+	public Object jackson_list_small() throws IOException {
+		return smallListReader.readValue(new ByteArrayInputStream(smallFileBytes));
+	}
+
+	@Benchmark
+	public Object compiled_list_small_memory() throws IOException {
+		try (var in = new ByteArrayInputStream(smallFileBytes)) {
+			return smallListParser.parse(new ByteChunkJsonReader(new OverlappedPrefetchingChunkFiller(in)));
+		}
+	}
+
 	static final String BIG_FILE = "build/bigfiles/100k.json";
+	static final String SMALL_FILE = "build/bigfiles/100k-small.json";
 }
