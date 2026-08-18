@@ -28,6 +28,7 @@ import works.bosk.boson.mapping.spec.BigNumberNode;
 import works.bosk.boson.mapping.spec.BooleanNode;
 import works.bosk.boson.mapping.spec.BoxedPrimitiveSpec;
 import works.bosk.boson.mapping.spec.ComputedSpec;
+import works.bosk.boson.mapping.spec.ConstructorNode;
 import works.bosk.boson.mapping.spec.EnumByNameNode;
 import works.bosk.boson.mapping.spec.FixedObjectNode;
 import works.bosk.boson.mapping.spec.JsonValueSpec;
@@ -603,6 +604,9 @@ public final class TypeScanner {
 			case ParseCallbackSpec(_, var child, _) -> scrapeRefs(child);
 			case RepresentAsSpec(var representation, _, _) -> scrapeRefs(representation);
 			case FixedObjectNode(var members, var _) -> {
+				members.values().forEach(m -> scrapeRefs(m.valueSpec()));
+			}
+			case ConstructorNode(var members, _, _) -> {
 				members.values().forEach(m -> scrapeRefs(m.valueSpec()));
 			}
 			case UniformMapNode(var keySpec, var valueSpec, _, _) -> {

@@ -1,31 +1,19 @@
 package works.bosk.boson.mapping.opt;
 
-import java.util.HashMap;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.SequencedMap;
-import java.util.Set;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import works.bosk.boson.mapping.TypeMap;
 import works.bosk.boson.mapping.spec.ArrayNode;
 import works.bosk.boson.mapping.spec.ArraySpec;
-import works.bosk.boson.mapping.spec.ComputedSpec;
+import works.bosk.boson.mapping.spec.ConstructorNode;
 import works.bosk.boson.mapping.spec.FixedObjectNode;
 import works.bosk.boson.mapping.spec.JsonValueSpec;
-import works.bosk.boson.mapping.spec.MaybeAbsentSpec;
 import works.bosk.boson.mapping.spec.MaybeNullSpec;
 import works.bosk.boson.mapping.spec.ObjectSpec;
 import works.bosk.boson.mapping.spec.ParseCallbackSpec;
-import works.bosk.boson.mapping.spec.RecognizedMember;
 import works.bosk.boson.mapping.spec.RepresentAsSpec;
 import works.bosk.boson.mapping.spec.ScalarSpec;
-import works.bosk.boson.mapping.spec.SpecNode;
 import works.bosk.boson.mapping.spec.TypeRefNode;
 import works.bosk.boson.mapping.spec.UniformMapNode;
 
-import static java.util.Collections.newSetFromMap;
 import static works.bosk.boson.mapping.spec.SpecNode.transform;
 
 /**
@@ -34,69 +22,36 @@ import static works.bosk.boson.mapping.spec.SpecNode.transform;
  * The idea is that the processing of such nodes is itself so simple (often a one-liner)
  * that implementing them directly doesn't require much more code than calling a method.
  */
-public class InlineScalarRefs {
+public class InlineScalarRefs extends SubtreeTransformation {
 	final TypeMap typeMap;
-	final Set<JsonValueSpec> inProgress = newSetFromMap(new IdentityHashMap<>());
-	final Map<JsonValueSpec, JsonValueSpec> memo = new HashMap<>();
 
 	public InlineScalarRefs(TypeMap typeMap) {
 		this.typeMap = typeMap;
 	}
 
-	JsonValueSpec optimize(JsonValueSpec node) {
-		JsonValueSpec memoized = memo.get(node);
-		if (memoized != null) {
-			LOGGER.debug("Reusing {}", node);
-			return memoized;
-		}
-		if (inProgress.add(node)) {
-			LOGGER.debug("Optimize {}", node);
-			JsonValueSpec result = switch (node) {
-				case TypeRefNode n -> maybeInline(n); // Here's where an optimization might happen
-				case MaybeNullSpec(MaybeNullSpec n) -> optimize(n); // Okay, this is an optimization too
-
-				// The rest of these cases just recurse to scan the whole graph.
-				// TODO: Extract this sort of logic so every optimization doesn't have to reimplement it.
-				case ScalarSpec n -> n;
-				case MaybeNullSpec n -> transform(n, x ->
-					new MaybeNullSpec(optimize(x.child())));
-				case ParseCallbackSpec n -> transform(n, x ->
-					new ParseCallbackSpec(x.before(), optimize(x.child()), x.after()));
-				case RepresentAsSpec n -> transform(n, x ->
-					new RepresentAsSpec(optimize(x.representation()), x.toRepresentation(), x.fromRepresentation()));
-				case ArrayNode n -> transform(n, x ->
-					new ArrayNode(optimize(x.elementNode()), x.accumulator(), x.emitter()));
-				case UniformMapNode n -> transform(n, x ->
-					new UniformMapNode(optimize(x.keyNode()), optimize(x.valueNode()), x.accumulator(), x.emitter())); // TODO: optimize keyNode?
-				case FixedObjectNode n -> transform(n, x ->
-					new FixedObjectNode(optimizeMembers(x.memberSpecs()), x.finisher()));
-			};
-			LOGGER.debug("Optimized {}", result);
-			inProgress.remove(node);
-			memo.put(node, result);
-			return result;
-		} else {
-			LOGGER.debug("Skipping recursive node {}", node);
-			// We don't store it in memo, because the caller
-			// is already processing it and may produce a better result.
-			return node;
-		}
-	}
-
-	SpecNode optimize(SpecNode node) {
+	@Override
+	protected JsonValueSpec transformed(JsonValueSpec node) {
 		return switch (node) {
-			case JsonValueSpec n -> optimize(n);
-			case ComputedSpec n -> n;
-			case MaybeAbsentSpec n -> transform(n, x ->
-				new MaybeAbsentSpec(optimize(x.ifPresent()), x.ifAbsent(), x.presenceCondition()));
-		};
-	}
+			case TypeRefNode n -> opt("Inline scalar type reference") ? maybeInline(n) : n; // Here's where an optimization might happen
+			case MaybeNullSpec(MaybeNullSpec n) -> apply(n); // Okay, this is an optimization too
 
-	private SequencedMap<String, RecognizedMember> optimizeMembers(SequencedMap<String, RecognizedMember> memberSpecs) {
-		var result = new LinkedHashMap<String, RecognizedMember>();
-		memberSpecs.forEach((k,v) ->
-			result.put(k, new RecognizedMember(optimize(v.valueSpec()), v.accessor())));
-		return result;
+			// The rest of these cases just recurse to scan the whole graph.
+			case ScalarSpec n -> n;
+			case MaybeNullSpec n -> transform(n, x ->
+				new MaybeNullSpec(apply(x.child())));
+			case ParseCallbackSpec n -> transform(n, x ->
+				new ParseCallbackSpec(x.before(), apply(x.child()), x.after()));
+			case RepresentAsSpec n -> transform(n, x ->
+				new RepresentAsSpec(apply(x.representation()), x.toRepresentation(), x.fromRepresentation()));
+			case ArrayNode n -> transform(n, x ->
+				new ArrayNode(apply(x.elementNode()), x.accumulator(), x.emitter()));
+			case UniformMapNode n -> transform(n, x ->
+				new UniformMapNode(apply(x.keyNode()), apply(x.valueNode()), x.accumulator(), x.emitter()));
+			case FixedObjectNode n -> transform(n, x ->
+				new FixedObjectNode(applyMembers(x.memberSpecs()), x.finisher()));
+			case ConstructorNode n -> transform(n, x ->
+				new ConstructorNode(applyMembers(x.memberSpecs()), x.targetType(), x.constructorType()));
+		};
 	}
 
 	/**
@@ -118,23 +73,22 @@ public class InlineScalarRefs {
 	 *         For other types like {@link MaybeNullSpec} that have no code explosion risk,
 	 *         we recursively optimize them and inline the result.
 	 *         Same for {@link TypeRefNode}, which would represent a reference to a reference;
-	 *         we can rely on {@link #optimize} to handle that.
+	 *         we can rely on {@link #apply} to handle that.
 	 *     </li>
 	 * </ul>
 	 *
-	 * In all cases, we're safe when we call {@link #optimize} here,
+	 * In all cases, we're safe when we call {@link #apply} here,
 	 * because that handles any cycles and memoization.
 	 */
 	private JsonValueSpec maybeInline(TypeRefNode original) {
 		return switch (typeMap.get(original.type())) {
 			case ScalarSpec target -> target;
 			case ArraySpec _, ObjectSpec _ -> original; // Could cause quadratic code growth
-			case TypeRefNode target -> optimize(target);
-			case MaybeNullSpec target -> optimize(target);
-			case ParseCallbackSpec target -> optimize(target);
-			case RepresentAsSpec target -> optimize(target);
+			case TypeRefNode target -> apply(target);
+			case MaybeNullSpec target -> apply(target);
+			case ParseCallbackSpec target -> apply(target);
+			case RepresentAsSpec target -> apply(target);
 		};
 	}
 
-	private static final Logger LOGGER = LoggerFactory.getLogger(InlineScalarRefs.class);
 }

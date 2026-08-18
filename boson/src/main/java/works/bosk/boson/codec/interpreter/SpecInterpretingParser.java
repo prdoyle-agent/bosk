@@ -2,6 +2,7 @@ package works.bosk.boson.codec.interpreter;
 
 import java.io.IOException;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.invoke.WrongMethodTypeException;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -27,6 +28,7 @@ import works.bosk.boson.mapping.spec.BigNumberNode;
 import works.bosk.boson.mapping.spec.BooleanNode;
 import works.bosk.boson.mapping.spec.BoxedPrimitiveSpec;
 import works.bosk.boson.mapping.spec.ComputedSpec;
+import works.bosk.boson.mapping.spec.ConstructorNode;
 import works.bosk.boson.mapping.spec.EnumByNameNode;
 import works.bosk.boson.mapping.spec.FixedObjectNode;
 import works.bosk.boson.mapping.spec.JsonValueSpec;
@@ -43,7 +45,9 @@ import works.bosk.boson.mapping.spec.TypeRefNode;
 import works.bosk.boson.mapping.spec.UniformMapNode;
 import works.bosk.boson.mapping.spec.handles.ObjectAccumulator;
 import works.bosk.boson.mapping.spec.handles.TypedHandle;
+import works.bosk.boson.types.DataType;
 
+import static java.lang.invoke.MethodType.methodType;
 import static java.util.Objects.requireNonNull;
 import static java.util.function.Function.identity;
 import static java.util.stream.Collectors.toSet;
@@ -105,7 +109,8 @@ public class SpecInterpretingParser implements Parser {
 				case UniformMapNode n -> parseUniformMap(n);
 				case MaybeNullSpec n -> parseMaybeNull(n);
 				case ParseCallbackSpec n -> parseCallback(n);
-				case FixedObjectNode n -> parseFixedObject(n);
+				case FixedObjectNode n -> parseFixedObject(n.memberSpecs(), n.finisher());
+				case ConstructorNode n -> parseFixedObject(n.memberSpecs(), constructorFinisher(n));
 				case RepresentAsSpec n -> parseAndConvert(n);
 				case TypeRefNode n -> parseAny_recursive(typeMap.get(n.type()));
 			};
@@ -209,21 +214,21 @@ public class SpecInterpretingParser implements Parser {
 						}
 					}
 					case FixedObjectNode n -> {
-						expect(START_OBJECT);
-						if (nextTokenIs(END_OBJECT)) {
-							resultValue = n.finisher().invoke(); // Finisher must have no args
+						JsonValueSpec next = beginFixedObject(n.memberSpecs(), n.finisher(), stack);
+						if (next == null) {
+							resultValue = n.finisher().invoke();
 						} else {
-							String memberName = parseMemberName();
-							stack.push(new FixedObjectAccumulator(n, memberName));
-							RecognizedMember member = requireNonNull(n.memberSpecs().get(memberName),
-								"Unexpected member name [" + memberName + "]");
-							node = switch (member.valueSpec()) {
-								case JsonValueSpec j -> j; // The normal case: proceed with the member's value
-								case MaybeAbsentSpec(var ifPresent, _, _) -> ifPresent; // It ain't absent
-								case ComputedSpec _ -> {
-									throw new JsonContentException("Invalid input: Unexpected value for computed member " + member.accessor());
-								}
-							};
+							node = next;
+							continue;
+						}
+					}
+					case ConstructorNode n -> {
+						TypedHandle finisher = constructorFinisher(n);
+						JsonValueSpec next = beginFixedObject(n.memberSpecs(), finisher, stack);
+						if (next == null) {
+							resultValue = finisher.invoke();
+						} else {
+							node = next;
 							continue;
 						}
 					}
@@ -381,15 +386,17 @@ public class SpecInterpretingParser implements Parser {
 		}
 
 		private class FixedObjectAccumulator implements Accumulator {
-			private final FixedObjectNode n;
+			private final SequencedMap<String, RecognizedMember> memberSpecs;
+			private final TypedHandle finisher;
 			private final Object[] ctorArgs;
 			private final FixedObjectInfo objectInfo;
 			private MemberInfo currentMember;
 
-			public FixedObjectAccumulator(FixedObjectNode n, String firstMember) {
-				this.n = n;
-				this.ctorArgs = new Object[n.memberSpecs().size()];
-				var iter = n.memberSpecs().values().iterator();
+			public FixedObjectAccumulator(SequencedMap<String, RecognizedMember> memberSpecs, TypedHandle finisher, String firstMember) {
+				this.memberSpecs = memberSpecs;
+				this.finisher = finisher;
+				this.ctorArgs = new Object[memberSpecs.size()];
+				var iter = memberSpecs.values().iterator();
 				for (int i = 0; i < ctorArgs.length; i++) {
 					switch (iter.next().valueSpec()) {
 						case ComputedSpec(var supplier) -> ctorArgs[i] = supplier.invoke();
@@ -397,7 +404,7 @@ public class SpecInterpretingParser implements Parser {
 						case JsonValueSpec _ -> {} // Leave as null for now
 					}
 				}
-				this.objectInfo = objectInfo(n);
+				this.objectInfo = objectInfo(memberSpecs);
 				this.currentMember = memberInfo(firstMember);
 			}
 
@@ -421,7 +428,7 @@ public class SpecInterpretingParser implements Parser {
 				// after parsing the component's value.
 				ctorArgs[currentMember.index()] = value;
 				if (nextTokenIs(END_OBJECT)) {
-					return n.finisher().invoke(ctorArgs);
+					return finisher.invoke(ctorArgs);
 				} else {
 					this.currentMember = memberInfo(parseMemberName());
 					return NO_RESULT;
@@ -572,11 +579,53 @@ public class SpecInterpretingParser implements Parser {
 			return parsePrimitiveNumber(valueOfHandle(boxedType));
 		}
 
-		private Object parseFixedObject(FixedObjectNode node) throws IOException {
-			logEntry("parseFixedObject", node);
+		private Object parseFixedObject(SequencedMap<String, RecognizedMember> memberSpecs, TypedHandle finisher) throws IOException {
+			logEntry("parseFixedObject", memberSpecs);
 			input.expectSyntax(START_OBJECT);
-			List<Object> memberValues = readMembers(node.memberSpecs());
-			return node.finisher().invoke(memberValues.toArray());
+			List<Object> memberValues = readMembers(memberSpecs);
+			return finisher.invoke(memberValues.toArray());
+		}
+
+		/**
+		 * The "begin" logic for a fixed object: expect the opening brace, and either
+		 * finish the (empty) object or start accumulating its members.
+		 *
+		 * @return the spec to parse next, or {@code null} if the object is empty
+		 */
+		private JsonValueSpec beginFixedObject(SequencedMap<String, RecognizedMember> memberSpecs, TypedHandle finisher, Deque<Accumulator> stack) throws IOException {
+			expect(START_OBJECT);
+			if (nextTokenIs(END_OBJECT)) {
+				return null;
+			} else {
+				String memberName = parseMemberName();
+				stack.push(new FixedObjectAccumulator(memberSpecs, finisher, memberName));
+				RecognizedMember member = requireNonNull(memberSpecs.get(memberName),
+					"Unexpected member name [" + memberName + "]");
+				return switch (member.valueSpec()) {
+					case JsonValueSpec j -> j; // The normal case: proceed with the member's value
+					case MaybeAbsentSpec(var ifPresent, _, _) -> ifPresent; // It ain't absent
+					case ComputedSpec _ -> {
+						throw new JsonContentException("Invalid input: Unexpected value for computed member " + member.accessor());
+					}
+				};
+			}
+		}
+
+		/**
+		 * Derives the constructor method handle for a {@link ConstructorNode}.
+		 * The node guarantees the constructor is public, so any lookup can find it.
+		 */
+		private TypedHandle constructorFinisher(ConstructorNode node) {
+			try {
+				MethodHandle constructor = MethodHandles.lookup().unreflectConstructor(
+					node.targetType().leastUpperBoundClass().getDeclaredConstructor(node.constructorType().parameterArray()));
+				List<DataType> memberTypes = node.memberSpecs().values().stream().map(RecognizedMember::dataType).toList();
+				MethodHandle handle = constructor.asType(methodType(node.targetType().leastUpperBoundClass(),
+					memberTypes.stream().map(DataType::leastUpperBoundClass).toArray(Class<?>[]::new)));
+				return new TypedHandle(handle, node.targetType(), memberTypes);
+			} catch (ReflectiveOperationException e) {
+				throw new IllegalStateException("Unexpected error deriving constructor for " + node.targetType(), e);
+			}
 		}
 
 		private List<Object> readMembers(SequencedMap<String, RecognizedMember> componentsByName) throws IOException {
@@ -644,6 +693,7 @@ public class SpecInterpretingParser implements Parser {
 				case ParseCallbackSpec n -> expectedTokens(n.child());
 				case PrimitiveNumberNode _ -> Set.of(NUMBER);
 				case FixedObjectNode _ -> Set.of(START_OBJECT);
+				case ConstructorNode _ -> Set.of(START_OBJECT);
 				case RepresentAsSpec n -> expectedTokens(n.representation());
 				case StringNode _ -> Set.of(STRING);
 				case ComputedSpec _ -> EnumSet.allOf(Token.class);
@@ -660,9 +710,9 @@ public class SpecInterpretingParser implements Parser {
 
 	}
 
-	private static FixedObjectInfo objectInfo(FixedObjectNode node) {
+	private static FixedObjectInfo objectInfo(SequencedMap<String, RecognizedMember> memberSpecs) {
 		Map<String, MemberInfo> members = new LinkedHashMap<>();
-		node.memberSpecs().forEach((name, member) -> {
+		memberSpecs.forEach((name, member) -> {
 			members.put(name, new MemberInfo(members.size(), member.valueSpec()));
 		});
 		return new FixedObjectInfo(Map.copyOf(members));

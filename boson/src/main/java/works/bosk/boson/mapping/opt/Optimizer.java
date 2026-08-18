@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import works.bosk.boson.mapping.TypeMap;
 import works.bosk.boson.mapping.spec.ArrayNode;
 import works.bosk.boson.mapping.spec.ComputedSpec;
+import works.bosk.boson.mapping.spec.ConstructorNode;
 import works.bosk.boson.mapping.spec.FixedObjectNode;
 import works.bosk.boson.mapping.spec.MaybeAbsentSpec;
 import works.bosk.boson.mapping.spec.MaybeNullSpec;
@@ -40,7 +41,6 @@ public class Optimizer {
 			"TypeMap must be frozen before optimization; " +
 				"ensure all types are specified and then call freeze()";
 		TypeMap typeMap = TypeMap.copyOf(original);
-		var optimizationPass = new InlineScalarRefs(typeMap); // Currently our only optimization!
 
 		// We now begin the analysis. The typeMap initially reflects everything
 		// we knew at the start, and then it gradually improves
@@ -55,7 +55,11 @@ public class Optimizer {
 		// need to be careful about those.
 
 		postorder(typeMap).forEach(type -> {
-			typeMap.put(type, optimizationPass.optimize(original.get(type)));
+			typeMap.put(type, new InlineScalarRefs(typeMap).apply(original.get(type)));
+		});
+		var simplifier = new Simplifier();
+		postorder(typeMap).forEach(type -> {
+			typeMap.put(type, simplifier.apply(typeMap.get(type)));
 		});
 
 		return typeMap;
@@ -96,6 +100,9 @@ public class Optimizer {
 				postorderWalk(c2, typeMap, checklist, postorder);
 			}
 			case FixedObjectNode(var memberSpecs, _) -> memberSpecs.values().forEach(child ->
+				postorderWalk(child.valueSpec(), typeMap, checklist, postorder)
+			);
+			case ConstructorNode(var memberSpecs, _, _) -> memberSpecs.values().forEach(child ->
 				postorderWalk(child.valueSpec(), typeMap, checklist, postorder)
 			);
 		}

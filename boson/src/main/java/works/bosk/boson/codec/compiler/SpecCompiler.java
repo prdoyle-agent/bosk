@@ -26,6 +26,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.SequencedMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -45,6 +46,7 @@ import works.bosk.boson.mapping.spec.BigNumberNode;
 import works.bosk.boson.mapping.spec.BooleanNode;
 import works.bosk.boson.mapping.spec.BoxedPrimitiveSpec;
 import works.bosk.boson.mapping.spec.ComputedSpec;
+import works.bosk.boson.mapping.spec.ConstructorNode;
 import works.bosk.boson.mapping.spec.EnumByNameNode;
 import works.bosk.boson.mapping.spec.FixedObjectNode;
 import works.bosk.boson.mapping.spec.JsonValueSpec;
@@ -52,6 +54,7 @@ import works.bosk.boson.mapping.spec.MaybeAbsentSpec;
 import works.bosk.boson.mapping.spec.MaybeNullSpec;
 import works.bosk.boson.mapping.spec.ParseCallbackSpec;
 import works.bosk.boson.mapping.spec.PrimitiveNumberNode;
+import works.bosk.boson.mapping.spec.RecognizedMember;
 import works.bosk.boson.mapping.spec.RepresentAsSpec;
 import works.bosk.boson.mapping.spec.SpecNode;
 import works.bosk.boson.mapping.spec.StringNode;
@@ -405,6 +408,7 @@ public class SpecCompiler {
 				case ParseCallbackSpec node -> _parseCallBack(node);
 				case PrimitiveNumberNode node -> _parsePrimitiveNumber(node);
 				case FixedObjectNode node -> _parseFixedObject(node);
+				case ConstructorNode node -> _parseConstructor(node);
 				case RepresentAsSpec node -> _parseAndConvert(node);
 				case StringNode _ -> _parseStringValue();
 				case TypeRefNode node -> _parseTypeRef(node);
@@ -695,7 +699,37 @@ public class SpecCompiler {
 
 		private void _parseFixedObject(FixedObjectNode fixedObjectNode) {
 			LOGGER.debug("_parseFixedObject on:\n{}", fixedObjectNode);
-			TrieNode trie = TrieNode.from(fixedObjectNode.memberSpecs().keySet());
+			var componentLocalsByName = _parseObjectMembers(fixedObjectNode.memberSpecs());
+			// All the local variables should have their values now.
+			// Time to call the finisher
+			var mt = curryAndLoad(fixedObjectNode.finisher().handle(), "fixedObject_finisher");
+			List<Class<?>> checkcastTypes = fixedObjectNode.memberSpecs().values().stream()
+				.<Class<?>>map(m -> m.valueSpec().dataType().leastUpperBoundClass())
+				.toList();
+			_loadMemberArgs(fixedObjectNode.memberSpecs(), componentLocalsByName, checkcastTypes);
+			_invokeExact(mt);
+		}
+
+		private void _parseConstructor(ConstructorNode node) {
+			LOGGER.debug("_parseConstructor on:\n{}", node);
+			var componentLocalsByName = _parseObjectMembers(node.memberSpecs());
+			// Construct the object with a direct constructor call, which the
+			// JIT can inline more readily than a method handle invocation.
+			Class<?> targetClass = node.targetType().leastUpperBoundClass();
+			codeBuilder.new_(cd(targetClass));
+			codeBuilder.dup();
+			_loadMemberArgs(node.memberSpecs(), componentLocalsByName, List.of(node.constructorType().parameterArray()));
+			codeBuilder.invokespecial(cd(targetClass), "<init>", mtd(void.class, node.constructorType().parameterArray()));
+		}
+
+		/**
+		 * Parses the members of a fixed object into local variables, handling
+		 * defaults, the member-name matching, and the closing brace.
+		 *
+		 * @return the local variable for each member, keyed by member name
+		 */
+		private Map<String, LocalVariable> _parseObjectMembers(SequencedMap<String, RecognizedMember> memberSpecs) {
+			TrieNode trie = TrieNode.from(memberSpecs.keySet());
 			LOGGER.debug(" -> trie: {}", trie);
 //			codeBuilder.dup(); // This causes a stack underflow that makes the classfile API dump the bytecode
 
@@ -707,7 +741,7 @@ public class SpecCompiler {
 
 			// Allocate locals
 			Map<String, LocalVariable> componentLocalsByName = new LinkedHashMap<>(); // ORDER MATTERS
-			fixedObjectNode.memberSpecs().forEach((name, componentNode) -> {
+			memberSpecs.forEach((name, componentNode) -> {
 				TypeKind typeKind = nodeReturnTypeKind(componentNode.valueSpec());
 				LocalVariable v = allocate(typeKind);
 				componentLocalsByName.put(name, v);
@@ -734,27 +768,31 @@ public class SpecCompiler {
 
 			codeBuilder.labelBinding(member);
 			_startConsumingString();
-			generateCodePointSwitch(trie, fixedObjectNode, componentLocalsByName, loop, error);
+			generateCodePointSwitch(trie, memberSpecs, componentLocalsByName, loop, error);
 
 			codeBuilder.labelBinding(error);
-			_throwParseError("Unexpected character; was expecting one of " + fixedObjectNode.memberSpecs().keySet());
+			_throwParseError("Unexpected character; was expecting one of " + memberSpecs.keySet());
 
 			codeBuilder.labelBinding(endObject);
 			_skipToken(END_OBJECT);
 
-			// All the local variables should have their values now.
-			// Time to call the finisher
-			var mt = curryAndLoad(fixedObjectNode.finisher().handle(), "fixedObject_finisher");
-			fixedObjectNode.memberSpecs().forEach((name, node) -> {
-				var local = componentLocalsByName.get(name);
+			return componentLocalsByName;
+		}
+
+		private void _loadMemberArgs(
+			SequencedMap<String, RecognizedMember> memberSpecs,
+			Map<String, LocalVariable> componentLocalsByName,
+			List<Class<?>> checkcastTypes
+		) {
+			int i = 0;
+			for (var entry : memberSpecs.entrySet()) {
+				var local = componentLocalsByName.get(entry.getKey());
 				local.load(codeBuilder);
 				if (local.typeKind() == REFERENCE) {
-					Class<?> expectedType = node.dataType().leastUpperBoundClass();
-					LOGGER.trace("typeKind is {} for {}", local.typeKind(), expectedType);
-					codeBuilder.checkcast(cd(expectedType));
+					codeBuilder.checkcast(cd(checkcastTypes.get(i)));
 				}
-			});
-			_invokeExact(mt);
+				i++;
+			}
 		}
 
 		private void _loadDefault(TypeKind typeKind) {
@@ -771,7 +809,7 @@ public class SpecCompiler {
 		/**
 		 * Recursively a nest of switches to match the strings described by the given trie.
 		 */
-		private void generateCodePointSwitch(TrieNode node, FixedObjectNode fixedObjectNode, Map<String, LocalVariable> componentLocalsByName, Label loop, Label error) {
+		private void generateCodePointSwitch(TrieNode node, SequencedMap<String, RecognizedMember> memberSpecs, Map<String, LocalVariable> componentLocalsByName, Label loop, Label error) {
 			LOGGER.debug("generateCodePointSwitch({})", node);
 			switch (node) {
 				case TrieNode.LeafNode(String memberName, int matchedPrefix) -> {
@@ -782,7 +820,7 @@ public class SpecCompiler {
 					} else {
 						_skipToEnd(remaining);
 					}
-					var child = fixedObjectNode.memberSpecs().get(memberName);
+					var child = memberSpecs.get(memberName);
 					LOGGER.debug("-> leaf({})", child);
 					switch (child.valueSpec()) {
 						case JsonValueSpec v -> {
@@ -810,7 +848,7 @@ public class SpecCompiler {
 						}
 						LOGGER.debug("-> skip({})", numSkips);
 						_skipStringChars(numSkips);
-						generateCodePointSwitch(child, fixedObjectNode, componentLocalsByName, loop, error);
+						generateCodePointSwitch(child, memberSpecs, componentLocalsByName, loop, error);
 					} else {
 						LOGGER.debug("-> switch({})", edges.stream().map(TrieEdge::codePoint).toList());
 						_nextStringChar();
@@ -821,7 +859,7 @@ public class SpecCompiler {
 						Iterator<TrieEdge> iter = edges.iterator();
 						cases.forEach(c -> {
 							codeBuilder.labelBinding(c.target());
-							generateCodePointSwitch(iter.next().child(), fixedObjectNode, componentLocalsByName, loop, error);
+							generateCodePointSwitch(iter.next().child(), memberSpecs, componentLocalsByName, loop, error);
 						});
 					}
 				}

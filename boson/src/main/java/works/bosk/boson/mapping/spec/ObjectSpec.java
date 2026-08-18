@@ -7,6 +7,7 @@ package works.bosk.boson.mapping.spec;
  * @see ArraySpec
  */
 public sealed interface ObjectSpec extends JsonValueSpec permits
+	ConstructorNode,
 	FixedObjectNode,
 	UniformMapNode
 {

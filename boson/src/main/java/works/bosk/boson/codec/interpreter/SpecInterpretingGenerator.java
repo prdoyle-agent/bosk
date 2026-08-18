@@ -5,6 +5,7 @@ import java.io.Writer;
 import java.lang.invoke.WrongMethodTypeException;
 import java.util.Locale;
 import java.util.Map;
+import java.util.SequencedMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import works.bosk.boson.codec.Generator;
@@ -16,6 +17,7 @@ import works.bosk.boson.mapping.spec.BigNumberNode;
 import works.bosk.boson.mapping.spec.BooleanNode;
 import works.bosk.boson.mapping.spec.BoxedPrimitiveSpec;
 import works.bosk.boson.mapping.spec.ComputedSpec;
+import works.bosk.boson.mapping.spec.ConstructorNode;
 import works.bosk.boson.mapping.spec.EnumByNameNode;
 import works.bosk.boson.mapping.spec.FixedObjectNode;
 import works.bosk.boson.mapping.spec.JsonValueSpec;
@@ -91,7 +93,8 @@ public class SpecInterpretingGenerator implements Generator {
 					}
 					case UniformMapNode node -> generateUniformMap(node, value);
 					case ParseCallbackSpec node -> generateAny(node.child(), value);
-					case FixedObjectNode node -> generateFixedObject(node, value);
+					case FixedObjectNode node -> generateFixedObject(node.memberSpecs(), value);
+					case ConstructorNode node -> generateFixedObject(node.memberSpecs(), value);
 					case RepresentAsSpec node -> convertAndGenerate(node, value);
 					case StringNode _ -> generateString(value);
 					case TypeRefNode node -> generateAny(typeMap.get(node.type()), value);
@@ -181,11 +184,11 @@ public class SpecInterpretingGenerator implements Generator {
 
 		}
 
-		private void generateFixedObject(FixedObjectNode node, Object map) {
-			LOGGER.debug("Generating fixed map for value of type {} using spec {}", map.getClass(), node);
+		private void generateFixedObject(SequencedMap<String, RecognizedMember> memberSpecs, Object map) {
+			LOGGER.debug("Generating fixed map for value of type {} using spec {}", map.getClass(), memberSpecs);
 			out.print("{");
 			String sep = "";
-			for (Map.Entry<String, RecognizedMember> entry : node.memberSpecs().entrySet()) {
+			for (Map.Entry<String, RecognizedMember> entry : memberSpecs.entrySet()) {
 				RecognizedMember member = entry.getValue();
 				switch (member.valueSpec()) {
 					case JsonValueSpec v -> {

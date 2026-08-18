@@ -46,7 +46,7 @@ class InlineScalarRefsTest {
 	void referenceToReference() {
 		typeMap.put(BOOLEAN, new TypeRefNode(STRING)); // zany
 		var optimized = new InlineScalarRefs(typeMap)
-			.optimize(new TypeRefNode(BOOLEAN));
+			.apply(new TypeRefNode(BOOLEAN));
 		assertEquals(new StringNode(), optimized);
 	}
 
@@ -56,7 +56,7 @@ class InlineScalarRefsTest {
 		var node = new PrimitiveNumberNode(prim.type());
 		typeMap.put(dataType, node);
 		var optimized = new InlineScalarRefs(typeMap)
-			.optimize(new TypeRefNode(dataType));
+			.apply(new TypeRefNode(dataType));
 		assertEquals(node, optimized);
 	}
 
@@ -69,7 +69,7 @@ class InlineScalarRefsTest {
 			TypeScanner.listEmitter(listType)
 		));
 		var optimized = new InlineScalarRefs(typeMap)
-			.optimize(new TypeRefNode(listType));
+			.apply(new TypeRefNode(listType));
 		assertEquals(new TypeRefNode(listType), optimized,
 			"Array types are not inlined");
 	}
@@ -89,7 +89,7 @@ class InlineScalarRefsTest {
 			accumulator,
 			emitter
 		);
-		var actual = new InlineScalarRefs(typeMap).optimize(original);
+		var actual = new InlineScalarRefs(typeMap).apply(original);
 		assertEquals(expected, actual);
 	}
 
@@ -105,7 +105,7 @@ class InlineScalarRefsTest {
 			emitter
 		));
 		var optimized = new InlineScalarRefs(typeMap)
-			.optimize(new TypeRefNode(mapType));
+			.apply(new TypeRefNode(mapType));
 		assertEquals(new TypeRefNode(mapType), optimized,
 			"Object types are not inlined");
 	}
@@ -130,7 +130,7 @@ class InlineScalarRefsTest {
 			accumulator,
 			emitter
 		);
-		var actual = new InlineScalarRefs(typeMap).optimize(original);
+		var actual = new InlineScalarRefs(typeMap).apply(original);
 		assertEquals(expected, actual);
 	}
 
@@ -143,7 +143,7 @@ class InlineScalarRefsTest {
 			stringIdentity
 		));
 		var original = new FixedObjectNode(memberSpecs, stringIdentity);
-		var optimized = new InlineScalarRefs(typeMap).optimize(original);
+		var optimized = new InlineScalarRefs(typeMap).apply(original);
 		assertEquals(original, optimized,
 			"FixedObjectNode member TypeRefs are not inlined");
 	}
@@ -163,7 +163,7 @@ class InlineScalarRefsTest {
 			stringIdentity
 		));
 		var expected = new FixedObjectNode(expectedMemberSpecs, stringIdentity);
-		var actual = new InlineScalarRefs(typeMap).optimize(original);
+		var actual = new InlineScalarRefs(typeMap).apply(original);
 		assertEquals(expected, actual);
 	}
 }
