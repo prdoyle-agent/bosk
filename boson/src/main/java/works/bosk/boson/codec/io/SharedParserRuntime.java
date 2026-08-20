@@ -197,8 +197,16 @@ public abstract class SharedParserRuntime {
 	 */
 	protected final void consumeTokenWithOrdinal(int ord) {
 		Token token = values()[ord];
-		assert token.hasFixedRepresentation();
+		assertFixedRepresentation(token);
 		input.consumeSyntax(token);
+	}
+
+	/**
+	 * The fixed-representation assertion used by {@link #consumeTokenWithOrdinal},
+	 * extracted so that method stays small enough for C2 to inline.
+	 */
+	private void assertFixedRepresentation(Token token) {
+		assert token.hasFixedRepresentation();
 	}
 
 	protected final void skipSyntax(Token expectedToken) {
