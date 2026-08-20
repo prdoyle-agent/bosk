@@ -154,9 +154,6 @@ public final class CharArrayJsonReader implements JsonReader {
 
 	@Override
 	public void skipStringChars(int n) {
-		if (n < 0) {
-			throw new IllegalArgumentException("Must skip a non-negative number of characters, got " + n);
-		}
 		// Fast path: skip n plain characters with no quotes, escapes, control
 		// characters, or surrogate pairs. Otherwise fall back to the default
 		// implementation, which handles those cases character by character.
@@ -166,7 +163,8 @@ public final class CharArrayJsonReader implements JsonReader {
 			while (i < limit) {
 				char c = chars[i];
 				if (c == '"' || c == '\\' || c < 0x20 || (Character.MIN_SURROGATE <= c && c <= Character.MAX_SURROGATE)) {
-					break;
+					skipStringCharsRare(n);
+					return;
 				}
 				i++;
 			}
@@ -174,6 +172,20 @@ public final class CharArrayJsonReader implements JsonReader {
 				pos = limit;
 				return;
 			}
+		}
+		skipStringCharsRare(n);
+	}
+
+	/**
+	 * The rare path of {@link #skipStringChars}: the characters are not all
+	 * plain, n is negative, or the string ends early. Fall back to the default
+	 * implementation, which handles escapes, surrogate pairs, and end-of-string
+	 * checks character by character. Rare in the benchmark; reconsider whether
+	 * that holds in general.
+	 */
+	private void skipStringCharsRare(int n) {
+		if (n < 0) {
+			throw new IllegalArgumentException("Must skip a non-negative number of characters, got " + n);
 		}
 		JsonReader.super.skipStringChars(n);
 	}
