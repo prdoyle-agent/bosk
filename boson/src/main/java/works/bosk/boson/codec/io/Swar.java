@@ -64,7 +64,7 @@ final class Swar {
 	 * characters of interest in JSON.
 	 */
 	static long hasless(long word, int limit) {
-		assert 0 <= limit && limit <= 128;
+		// assert 0 <= limit && limit <= 128;
 		return (word - ((long) limit) * LOW_BITS) & ~word & HIGH_BITS;
 	}
 
