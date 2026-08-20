@@ -149,8 +149,12 @@ public abstract class SharedParserRuntime {
 	}
 
 	protected final void startConsumingString() {
-		assert input.peekRawToken() == STRING;
+		assertSeatedOnString();
 		input.startConsumingString();
+	}
+
+	private void assertSeatedOnString() {
+		assert input.peekRawToken() == STRING;
 	}
 
 	protected final int nextStringChar() {
