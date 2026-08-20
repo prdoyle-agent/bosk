@@ -17,8 +17,10 @@ import works.bosk.boson.mapping.spec.JsonValueSpec;
 import works.bosk.boson.mapping.spec.PrimitiveNumberNode;
 
 import static java.util.Objects.requireNonNull;
+import static works.bosk.boson.codec.Token.FALSE;
 import static works.bosk.boson.codec.Token.NUMBER;
 import static works.bosk.boson.codec.Token.STRING;
+import static works.bosk.boson.codec.Token.TRUE;
 import static works.bosk.boson.codec.Token.values;
 
 /**
@@ -35,17 +37,24 @@ public abstract class SharedParserRuntime {
 
 	protected final boolean parseBoolean() {
 		Token token = input.peekValueToken();
-		return switch (token) {
-			case FALSE -> {
-				input.consumeSyntax(token);
-				yield false;
-			}
-			case TRUE -> {
-				input.consumeSyntax(token);
-				yield true;
-			}
-			default -> throw new JsonContentException("Expected boolean, not " + token);
-		};
+		if (token == TRUE) {
+			input.consumeSyntax(token);
+			return true;
+		} else if (token == FALSE) {
+			input.consumeSyntax(token);
+			return false;
+		} else {
+			return parseBooleanRare(token);
+		}
+	}
+
+	/**
+	 * The rare path of {@link #parseBoolean}, for a token that is not a boolean.
+	 * Rare in the benchmark; reconsider whether that holds in general. This
+	 * method never returns normally.
+	 */
+	private boolean parseBooleanRare(Token token) {
+		throw new JsonContentException("Expected boolean, not " + token);
 	}
 
 	protected final Number parseBigNumber() {
