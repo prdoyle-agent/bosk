@@ -213,22 +213,31 @@ public final class CharArrayJsonReader implements JsonReader {
 	public String consumeString() {
 		// We can do better than the default implementation
 		int start = ++pos; // First actual character in the string's value
-		int c;
-		try {
-			while (pos <= chars.length && (c = chars[pos]) != '"') {
-				pos++;
-				if (c == '\\') {
-					// Whoops, found an escape code. Fast path doesn't work.
-					pos = start - 1; // Back up to the opening quote
-					return JsonReader.super.consumeString();
-				}
+		while (pos < chars.length) {
+			char c = chars[pos];
+			if (c == '"') {
+				String result = new String(chars, start, pos - start);
+				pos++; // Skip closing quote
+				return result;
 			}
-		} catch (ArrayIndexOutOfBoundsException e) {
-			throw new JsonSyntaxException("Unterminated string", e);
+			if (c == '\\') {
+				// Whoops, found an escape code. Fast path doesn't work.
+				return consumeStringRare(start);
+			}
+			pos++;
 		}
-		String result = new String(chars, start, pos - start);
-		pos++; // Skip closing quote
-		return result;
+		throw new JsonSyntaxException("Unterminated string");
+	}
+
+	/**
+	 * The rare path of {@link #consumeString}: the string contains an escape
+	 * sequence, so back up to the opening quote and fall back to the
+	 * character-by-character default implementation. Rare in the benchmark;
+	 * reconsider whether that holds in general.
+	 */
+	private String consumeStringRare(int start) {
+		pos = start - 1; // Back up to the opening quote
+		return JsonReader.super.consumeString();
 	}
 
 	@Override
