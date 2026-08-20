@@ -62,8 +62,12 @@ public final class CharArrayJsonReader implements JsonReader {
 
 	@Override
 	public void consumeSyntax(Token token) {
-		assert peekRawToken() == token;
+		assertSeatedOn(token);
 		pos += token.fixedRepresentation().length();
+	}
+
+	private void assertSeatedOn(Token token) {
+		assert peekRawToken() == token;
 	}
 
 	@Override
