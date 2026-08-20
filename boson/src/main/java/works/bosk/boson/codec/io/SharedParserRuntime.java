@@ -85,9 +85,19 @@ public abstract class SharedParserRuntime {
 	protected final CharSequence readNumberAsCharSequence() {
 		Token token = input.peekValueToken();
 		if (token != NUMBER) {
-			parseError("Expected number, not " + token);
+			return readNumberAsCharSequenceRare(token);
 		}
 		return input.consumeNumber();
+	}
+
+	/**
+	 * The rare path of {@link #readNumberAsCharSequence}, for input that is not
+	 * a number. Rare in the benchmark; reconsider whether that holds in general.
+	 * This method never returns normally.
+	 */
+	private CharSequence readNumberAsCharSequenceRare(Token token) {
+		parseError("Expected number, not " + token);
+		throw new AssertionError("unreachable");
 	}
 
 	protected final int peekTokenOrdinal() {
