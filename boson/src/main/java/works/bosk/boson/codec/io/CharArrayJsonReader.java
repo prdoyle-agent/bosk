@@ -81,7 +81,7 @@ public final class CharArrayJsonReader implements JsonReader {
 
 	@Override
 	public void startConsumingString() {
-		assert peekRawToken() == Token.STRING;
+		assertSeatedOn(Token.STRING);
 		pos++; // Skip opening quote
 	}
 
