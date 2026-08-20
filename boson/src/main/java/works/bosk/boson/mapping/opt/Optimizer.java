@@ -54,9 +54,6 @@ public class Optimizer {
 		// Cycles can happen for recursive types via TypeRefNode, so we do
 		// need to be careful about those.
 
-		postorder(typeMap).forEach(type -> {
-			typeMap.put(type, new InlineScalarRefs(typeMap).apply(original.get(type)));
-		});
 		var simplifier = new Simplifier();
 		postorder(typeMap).forEach(type -> {
 			typeMap.put(type, simplifier.apply(typeMap.get(type)));
