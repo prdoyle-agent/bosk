@@ -34,11 +34,13 @@ import static works.bosk.boson.mapping.spec.SpecNode.transform;
  * The idea is that the processing of such nodes is itself so simple (often a one-liner)
  * that implementing them directly doesn't require much more code than calling a method.
  * <p>
- * This pass is no longer registered. Inlining a scalar into the generated
- * object parser turned out to be counterproductive, because C2 cannot inline
- * into that monolithic method at all (see docs/PERF-NOTES-202608.md for the
- * measurements). The policy could be revisited once the generated methods
- * are small enough that inlining a scalar into them would pay.
+ * This is what I'd refer to as a "simplification" optimization:
+ * it walks the graph of IL elements in postorder,
+ * looking "downward only" at the node and its children at each step.
+ * Since the spec nodes are records, there can't be cycles, though there
+ * can be shared nodes, and a postorder walk handles that well.
+ * Cycles can happen for recursive types via TypeRefNode, so we do
+ * need to be careful about those.
  */
 public class InlineScalarRefs {
 	final TypeMap typeMap;

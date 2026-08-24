@@ -32,6 +32,12 @@ public class Optimizer {
 	 * requiring a frozen map helps avoid mistakenly optimizing
 	 * a type map that is still under construction.
 	 * <p>
+	 * No pass is currently registered: the one pass we had, inlining scalar
+	 * refs, turned out to be counterproductive (see docs/PERF-NOTES-202608.md
+	 * for the measurements), and the copy is all the consumers need. Revisit
+	 * the policy once the generated methods are small enough that inlining a
+	 * scalar into them would pay.
+	 * <p>
 	 * The compiled parser and the interpreter share the {@link TypeMap}, so a
 	 * registered pass applies to both; measurements to date have been against
 	 * the compiled parser, whose performance is the priority.
