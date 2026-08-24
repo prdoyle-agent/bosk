@@ -14,10 +14,15 @@ public class Optimizer {
 	 * a type map that is still under construction.
 	 * <p>
 	 * No optimization is currently applied: the one pass we had, inlining
-	 * scalar refs, turned out to be counterproductive (see git log for the
-	 * measurements), and the copy is all that the consumers need. Revisit the
-	 * policy once the generated methods are small enough that inlining a scalar
-	 * into them would pay.
+	 * scalar refs, turned out to be counterproductive, and the copy is all that
+	 * the consumers need. Revisit the policy once the generated methods are
+	 * small enough that inlining a scalar into them would pay.
+	 * <p>
+	 * The measurements that motivated this are in
+	 * {@code docs/PERF-NOTES-202608.md}. Note that the compiled parser and the
+	 * interpreter share the {@link TypeMap}, so this applies to both; the
+	 * change was measured against the compiled parser, whose performance is the
+	 * priority.
 	 */
 	public TypeMap optimize(TypeMap original) {
 		assert original.isFrozen():

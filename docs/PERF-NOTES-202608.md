@@ -57,7 +57,7 @@ Workloads: a single `OneOfEach` record (`CharArrayJsonReader`) and 100k
 
 ## Where things stand (committed work)
 
-On `feature/boson-swar`. Each commit is a single logical change, in
+Landed as pull request #439. Each commit is a single logical change, in
 refactoring-then-functionality order, and each passes `:boson:test`:
 
 | commit | what |
@@ -293,7 +293,7 @@ enough that scalar inlining would pay (e.g., after method-splitting or the
 
 ## Pick-up checklist
 
-- Branch: `feature/boson-swar` (not yet pushed/merged).
+- The committed work is in pull request #439.
 - The highest-value deferred item is **#1 (`CallHandle`)** — Phase 2
   (defaults → direct handles) is the perf validation and can be done before
   the field-type refactor.
