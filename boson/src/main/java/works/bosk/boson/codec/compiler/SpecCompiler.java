@@ -496,12 +496,12 @@ public class SpecCompiler {
 		 * Hand-emits the boolean parse logic, because javac's version is too
 		 * large to fit under the 35-byte cold inlining limit. Javac stores the
 		 * ordinal in a local variable, which forces redundant loads and
-		 * branches, emits a tableswitch that is larger than the if statement
-		 * here, and converts the int ordinal to a boolean even though the two
-		 * have the same numeric value. Keeping the ordinal on the operand stack
-		 * throughout, and relying on the FALSE and TRUE ordinals matching their
-		 * boolean values, brings this version down to a range check, a consume,
-		 * and a return.
+		 * branches, its switch over the token compiles to a bigger bytecode
+		 * sequence than the single range check here, and it converts the int
+		 * ordinal to a boolean even though the two have the same numeric value.
+		 * Keeping the ordinal on the operand stack throughout, and relying on
+		 * the FALSE and TRUE ordinals matching their boolean values, brings this
+		 * version down to a range check, a consume, and a return.
 		 */
 		private void _emitBooleanLogic() {
 			// Read the value token's ordinal.
