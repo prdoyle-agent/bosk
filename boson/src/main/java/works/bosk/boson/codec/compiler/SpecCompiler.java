@@ -493,10 +493,11 @@ public class SpecCompiler {
 		}
 
 		/**
-		 * Emits the body of a boolean parse method: reads a value token, checks
-		 * that it is TRUE or FALSE, consumes it, and leaves its value on the
-		 * stack. The ordinals of FALSE and TRUE are 0 and 1 (see Token), so the
-		 * ordinal is the boolean value.
+		 * Emits the boolean parse logic by hand, because javac cannot produce a
+		 * version small enough to fit under the 35-byte cold inlining limit.
+		 * The bytecode keeps the token's ordinal on the operand stack
+		 * throughout, and relies on the FALSE and TRUE ordinals being 0 and 1,
+		 * so the ordinal is the boolean value.
 		 */
 		private void _emitBooleanLogic() {
 			// Read the value token's ordinal.

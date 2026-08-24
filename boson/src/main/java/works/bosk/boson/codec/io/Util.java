@@ -62,12 +62,7 @@ public class Util {
 	}
 
 	/**
-	 * Parses the given JSON number text without creating an intermediate {@link String}.
-	 * The {@code CharSequence} is the reader's view over its input, so parsing it
-	 * directly avoids the allocation that {@code String.valueOf} would incur.
-	 * <p>
-	 * The floating-point variants fall back to the {@code String} forms, because the
-	 * JDK's {@code CharSequence} parsers cover integers only.
+	 * Parses the given number text without creating an intermediate {@link String}.
 	 */
 	public static byte parseByte(CharSequence s) {
 		int value = Integer.parseInt(s, 0, s.length(), 10);
@@ -77,6 +72,9 @@ public class Util {
 		return (byte) value;
 	}
 
+	/**
+	 * Parses the given number text without creating an intermediate {@link String}.
+	 */
 	public static short parseShort(CharSequence s) {
 		int value = Integer.parseInt(s, 0, s.length(), 10);
 		if (value < Short.MIN_VALUE || value > Short.MAX_VALUE) {

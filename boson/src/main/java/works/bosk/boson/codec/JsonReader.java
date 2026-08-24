@@ -275,8 +275,8 @@ public sealed interface JsonReader extends AutoCloseable permits
 	 * override it to consume the quote more directly.
 	 */
 	default void consumeEndOfString() {
-		// assert nextStringChar() == END_OF_STRING;
-		nextStringChar();
+		int nextChar = nextStringChar();
+		// assert nextChar == END_OF_STRING;
 	}
 
 	/**

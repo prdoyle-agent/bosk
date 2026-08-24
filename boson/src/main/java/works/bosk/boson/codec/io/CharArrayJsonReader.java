@@ -4,6 +4,8 @@ import works.bosk.boson.codec.JsonReader;
 import works.bosk.boson.codec.Token;
 import works.bosk.boson.exceptions.JsonSyntaxException;
 
+import static java.lang.Character.MAX_SURROGATE;
+import static java.lang.Character.MIN_SURROGATE;
 import static java.lang.Math.min;
 
 /**
@@ -159,7 +161,7 @@ public final class CharArrayJsonReader implements JsonReader {
 			int i = pos;
 			while (i < limit) {
 				char c = chars[i];
-				if (c == '"' || c == '\\' || c < 0x20 || (Character.MIN_SURROGATE <= c && c <= Character.MAX_SURROGATE)) {
+				if (c == '"' || c == '\\' || c < 0x20 || (MIN_SURROGATE <= c && c <= MAX_SURROGATE)) {
 					skipStringChars_rare(n);
 					return;
 				}

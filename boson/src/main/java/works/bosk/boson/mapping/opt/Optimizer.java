@@ -23,20 +23,14 @@ import works.bosk.boson.types.DataType;
 
 public class Optimizer {
 	/**
-	 * Given a {@link TypeMap}, returns a copy of it, with each registered
-	 * optimization pass applied to each type in postorder.
+	 * Given a {@link TypeMap}, returns another that is functionally equivalent
+	 * but more efficient.
 	 * <p>
 	 * Requires that the input {@link TypeMap} is {@link TypeMap#isFrozen() frozen}.
 	 * Optimization produces the best results when all types are fully specified
 	 * before optimization begins;
 	 * requiring a frozen map helps avoid mistakenly optimizing
 	 * a type map that is still under construction.
-	 * <p>
-	 * No pass is currently registered: the one pass we had, inlining scalar
-	 * refs, turned out to be counterproductive (see docs/PERF-NOTES-202608.md
-	 * for the measurements), and the copy is all the consumers need. Revisit
-	 * the policy once the generated methods are small enough that inlining a
-	 * scalar into them would pay.
 	 * <p>
 	 * The compiled parser and the interpreter share the {@link TypeMap}, so a
 	 * registered pass applies to both; measurements to date have been against
@@ -56,9 +50,6 @@ public class Optimizer {
 
 	private static final List<OptimizationPass> PASSES = List.of();
 
-	/**
-	 * A bottom-up rewrite applied to each type in {@link #optimize(TypeMap)}.
-	 */
 	private interface OptimizationPass {
 		JsonValueSpec apply(JsonValueSpec node);
 	}

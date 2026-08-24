@@ -17,10 +17,8 @@ import works.bosk.boson.mapping.spec.JsonValueSpec;
 import works.bosk.boson.mapping.spec.PrimitiveNumberNode;
 
 import static java.util.Objects.requireNonNull;
-import static works.bosk.boson.codec.Token.FALSE;
 import static works.bosk.boson.codec.Token.NUMBER;
 import static works.bosk.boson.codec.Token.STRING;
-import static works.bosk.boson.codec.Token.TRUE;
 import static works.bosk.boson.codec.Token.values;
 
 /**
@@ -35,30 +33,6 @@ public abstract class SharedParserRuntime {
 		this.input = requireNonNull(input);
 	}
 
-	/**
-	 * Parses a boolean value from the input. This is the interpreter's path;
-	 * the compiled parser generates its own boolean parse methods instead.
-	 */
-	protected final boolean parseBoolean() {
-		Token token = input.peekValueToken();
-		return switch (token) {
-			case FALSE -> {
-				input.consumeSyntax(token);
-				yield false;
-			}
-			case TRUE -> {
-				input.consumeSyntax(token);
-				yield true;
-			}
-			default -> throw new JsonContentException("Expected boolean, not " + token);
-		};
-	}
-
-	/**
-	 * The rare path used by the generated boolean parse methods, for a token
-	 * that is not a boolean. The ordinal is looked up to build the error
-	 * message. This method never returns normally.
-	 */
 	protected final boolean parseBoolean_rare(int ord) {
 		throw new JsonContentException("Expected boolean, not " + values()[ord]);
 	}
@@ -111,8 +85,7 @@ public abstract class SharedParserRuntime {
 	 * This method never returns normally.
 	 */
 	private CharSequence readNumberAsCharSequence_rare(Token token) {
-		parseError("Expected number, not " + token);
-		throw new AssertionError("unreachable");
+		throw parseError("Expected number, not " + token);
 	}
 
 	protected final int peekTokenOrdinal() {
@@ -216,7 +189,7 @@ public abstract class SharedParserRuntime {
 		// assert expectedToken.hasFixedRepresentation();
 		var token = input.peekValueToken();
 		if (token != expectedToken) {
-			parseError("Expected token " + expectedToken + ", not " + token);
+			throw parseError("Expected token " + expectedToken + ", not " + token);
 		}
 		input.consumeSyntax(expectedToken);
 	}
@@ -225,9 +198,9 @@ public abstract class SharedParserRuntime {
 		return input.consumeString();
 	}
 
-	protected final void parseError(String message) {
+	protected final JsonContentException parseError(String message) {
 		String previewString = previewString();
-		throw new JsonContentException(message + " at offset " + input.currentOffset() + ": |" + previewString + "|");
+		return new JsonContentException(message + " at offset " + input.currentOffset() + ": |" + previewString + "|");
 	}
 
 	private static final Map<Class<?>, MethodHandle> PRIMITIVE_PARSE_HANDLES = new ConcurrentHashMap<>();

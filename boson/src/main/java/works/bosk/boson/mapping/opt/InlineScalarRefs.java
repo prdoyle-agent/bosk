@@ -33,6 +33,12 @@ import static works.bosk.boson.mapping.spec.SpecNode.transform;
  * and replaces it with that target node.
  * The idea is that the processing of such nodes is itself so simple (often a one-liner)
  * that implementing them directly doesn't require much more code than calling a method.
+ * <p>
+ * This pass is no longer registered. Inlining a scalar into the generated
+ * object parser turned out to be counterproductive, because C2 cannot inline
+ * into that monolithic method at all (see docs/PERF-NOTES-202608.md for the
+ * measurements). The policy could be revisited once the generated methods
+ * are small enough that inlining a scalar into them would pay.
  */
 public class InlineScalarRefs {
 	final TypeMap typeMap;
