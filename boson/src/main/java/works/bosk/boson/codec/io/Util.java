@@ -71,7 +71,7 @@ public class Util {
 	 */
 	public static byte parseByte(CharSequence s) {
 		int value = Integer.parseInt(s, 0, s.length(), 10);
-		if ((byte) value != value) {
+		if (value < Byte.MIN_VALUE || value > Byte.MAX_VALUE) {
 			throw new NumberFormatException("Value out of range for byte: " + s);
 		}
 		return (byte) value;
@@ -79,7 +79,7 @@ public class Util {
 
 	public static short parseShort(CharSequence s) {
 		int value = Integer.parseInt(s, 0, s.length(), 10);
-		if ((short) value != value) {
+		if (value < Short.MIN_VALUE || value > Short.MAX_VALUE) {
 			throw new NumberFormatException("Value out of range for short: " + s);
 		}
 		return (short) value;
