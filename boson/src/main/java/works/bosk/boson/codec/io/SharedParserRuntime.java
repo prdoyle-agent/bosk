@@ -35,6 +35,10 @@ public abstract class SharedParserRuntime {
 		this.input = requireNonNull(input);
 	}
 
+	/**
+	 * Parses a boolean value from the input. This is the interpreter's path;
+	 * the compiled parser generates its own boolean parse methods instead.
+	 */
 	protected final boolean parseBoolean() {
 		Token token = input.peekValueToken();
 		return switch (token) {
@@ -57,6 +61,15 @@ public abstract class SharedParserRuntime {
 	 */
 	private boolean parseBoolean_rare(Token token) {
 		throw new JsonContentException("Expected boolean, not " + token);
+	}
+
+	/**
+	 * The rare path used by the generated boolean parse methods, for a token
+	 * that is not a boolean. The ordinal is looked up to build the error
+	 * message. This method never returns normally.
+	 */
+	protected final boolean parseBoolean_rare(int ord) {
+		throw new JsonContentException("Expected boolean, not " + values()[ord]);
 	}
 
 	protected final Number parseBigNumber() {
