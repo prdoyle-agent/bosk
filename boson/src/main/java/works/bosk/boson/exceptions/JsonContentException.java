@@ -1,14 +1,21 @@
 package works.bosk.boson.exceptions;
 
+import works.bosk.boson.codec.io.SyntaxValidatingReader;
+import works.bosk.boson.codec.io.TokenValidatingReader;
+
 /**
  * The JSON input is well-formed but does not match the expected content.
  * <p>
- * JsonReader implementations never throw this exception. They validate the
- * shape of the input, and throw {@link JsonSyntaxException} when the input
- * is not valid JSON, but they do not know what content the parser expects.
- * It is the parser's job to check that a value is of the right kind, and to
- * throw this exception when it is not. For example, a string where a boolean
- * is expected is well-formed JSON, so it reaches the parser and fails here.
+ * Validation happens in three tiers. The {@link TokenValidatingReader}
+ * validates that the input is a stream of JSON tokens. The
+ * {@link SyntaxValidatingReader} validates that the input is a valid JSON
+ * value, such as balanced brackets and member names that are strings.
+ * Malformed input at either tier is rejected as {@link JsonSyntaxException}.
+ * Neither reader knows what content the parser expects, so neither throws this
+ * exception. It is the parser's job to validate that the input is the right
+ * kind of JSON value, and to throw this exception when it is not. For example,
+ * a string where a boolean is expected is well-formed JSON, so it reaches the
+ * parser and fails here.
  */
 public final class JsonContentException extends JsonFormatException {
 	public JsonContentException(String message) {

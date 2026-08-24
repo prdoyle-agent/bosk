@@ -493,11 +493,15 @@ public class SpecCompiler {
 		}
 
 		/**
-		 * Emits the boolean parse logic by hand, because javac cannot produce a
-		 * version small enough to fit under the 35-byte cold inlining limit.
-		 * The bytecode keeps the token's ordinal on the operand stack
-		 * throughout, and relies on the FALSE and TRUE ordinals being 0 and 1,
-		 * so the ordinal is the boolean value.
+		 * Hand-emits the boolean parse logic, because javac's version is too
+		 * large to fit under the 35-byte cold inlining limit. Javac stores the
+		 * ordinal in a local variable, which forces redundant loads and
+		 * branches, emits a tableswitch that is larger than the if statement
+		 * here, and converts the int ordinal to a boolean even though the two
+		 * have the same numeric value. Keeping the ordinal on the operand stack
+		 * throughout, and relying on the FALSE and TRUE ordinals matching their
+		 * boolean values, brings this version down to a range check, a consume,
+		 * and a return.
 		 */
 		private void _emitBooleanLogic() {
 			// Read the value token's ordinal.
@@ -506,12 +510,14 @@ public class SpecCompiler {
 			codeBuilder.getfield(cd(SharedParserRuntime.class), "input", cd(JsonReader.class));
 			codeBuilder.invokeinterface(cd(JsonReader.class), "peekValueToken", mtd(cd(Token.class)));
 			codeBuilder.invokevirtual(cd(Token.class), "ordinal", mtd(int.class));
+
 			// An ordinal greater than 1 means the token is not a boolean.
 			codeBuilder.dup();
 			lineInfo(codeBuilder);
 			codeBuilder.iconst_1();
 			Label notABoolean = codeBuilder.newLabel();
 			codeBuilder.if_icmpgt(notABoolean);
+
 			// Consume the token; its ordinal is the boolean value.
 			codeBuilder.dup();
 			_loadRuntime();
@@ -519,6 +525,7 @@ public class SpecCompiler {
 			codeBuilder.swap();
 			_callRuntime(void.class, "consumeTokenWithOrdinal", int.class);
 			codeBuilder.ireturn();
+
 			// Not a boolean.
 			codeBuilder.labelBinding(notABoolean);
 			_loadRuntime();
