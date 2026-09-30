@@ -29,6 +29,8 @@ class TransactionalCollectionTest {
 	private static MongoService mongoService;
 	private static final String DB_NAME = "TransactionalCollectionTest";
 	private static final String COLLECTION_NAME = "testCollection";
+	private MongoClient client;
+	private MongoCollection<BsonDocument> raw;
 	private TransactionalCollection collection;
 
 	@BeforeAll
@@ -38,8 +40,8 @@ class TransactionalCollectionTest {
 
 	@BeforeEach
 	void setupCollection() {
-		MongoClient client = mongoService.client();
-		MongoCollection<BsonDocument> raw = client
+		client = mongoService.client();
+		raw = client
 			.getDatabase(DB_NAME)
 			.getCollection(COLLECTION_NAME, BsonDocument.class);
 		raw.drop();
@@ -118,6 +120,25 @@ class TransactionalCollectionTest {
 	@Test
 	void sessionCreation_afterClose_allowed() throws FailedMongoClientSessionException {
 		try (Session _ = collection.newSession()) { }
+		assertDoesNotThrow(() -> {
+			try (Session _ = collection.newSession()) { }
+		});
+	}
+
+	@Test
+	void close_whenAbortFails_stillClosesClientSession() throws FailedMongoClientSessionException {
+		collection = TransactionalCollection.of(raw, client,
+			FindInterceptor.identity(), WriteInterceptor.identity(), CommitInterceptor.identity(),
+			() -> { throw new MongoException("simulated abort failure"); });
+
+		Session session = collection.newSession();
+		collection.ensureTransactionStarted();
+		collection.insertOne(new BsonDocument("_id", new BsonString("doc1")));
+
+		assertThrows(MongoException.class, session::close);
+
+		// The client session must be closed even though the explicit abort failed,
+		// which leaves the thread-local clear for a subsequent session.
 		assertDoesNotThrow(() -> {
 			try (Session _ = collection.newSession()) { }
 		});
@@ -539,7 +560,7 @@ class TransactionalCollectionTest {
 		MongoCollection<BsonDocument> raw = client
 			.getDatabase(DB_NAME)
 			.getCollection(COLLECTION_NAME, BsonDocument.class);
-		return TransactionalCollection.of(raw, client, FindInterceptor.identity(), WriteInterceptor.identity(), interceptor);
+		return TransactionalCollection.of(raw, client, FindInterceptor.identity(), WriteInterceptor.identity(), interceptor, SessionInterceptor.identity());
 	}
 
 	private static MongoException unknownCommitResult() {

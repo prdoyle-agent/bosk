@@ -42,13 +42,14 @@ class TransactionalCollection {
 	private final FindInterceptor findInterceptor;
 	private final WriteInterceptor writeInterceptor;
 	private final CommitInterceptor commitInterceptor;
+	private final SessionInterceptor sessionInterceptor;
 	private final ThreadLocal<Session> currentSession = new ThreadLocal<>();
 
 	/**
 	 * A {@code TransactionalCollection} with no read, write, or commit interposition.
 	 */
 	static TransactionalCollection of(MongoCollection<BsonDocument> downstream, MongoClient mongoClient) {
-		return of(downstream, mongoClient, FindInterceptor.identity(), WriteInterceptor.identity(), CommitInterceptor.identity());
+		return of(downstream, mongoClient, FindInterceptor.identity(), WriteInterceptor.identity(), CommitInterceptor.identity(), SessionInterceptor.identity());
 	}
 
 	public Session newSession() throws FailedMongoClientSessionException {
@@ -146,14 +147,24 @@ class TransactionalCollection {
 
 		@Override
 		public void close() {
-			if (clientSession.hasActiveTransaction()) {
-				LOGGER.debug("Unsuccessful session; aborting transaction");
-				clientSession.abortTransaction();
+			try {
+				if (clientSession.hasActiveTransaction()) {
+					LOGGER.debug("Unsuccessful session; aborting transaction");
+					sessionInterceptor.beforeAbortAttempt();
+					clientSession.abortTransaction();
+				}
+			} finally {
+				// The MongoDB driver's own ClientSession.close() aborts any active
+				// transaction, so we must close it even if the explicit abort above
+				// failed (for example, if the thread was interrupted).
+				LOGGER.debug("Close session");
+				try {
+					clientSession.close();
+				} finally {
+					currentSession.remove();
+					MDC.put(MdcKeys.TRANSACTION, oldMDC);
+				}
 			}
-			LOGGER.debug("Close session");
-			clientSession.close();
-			currentSession.remove();
-			MDC.put(MdcKeys.TRANSACTION, oldMDC);
 		}
 
 		private static final Logger LOGGER = LoggerFactory.getLogger(Session.class);
