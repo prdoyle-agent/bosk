@@ -8,6 +8,7 @@ import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.result.DeleteResult;
 import com.mongodb.client.result.UpdateResult;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
@@ -142,6 +143,29 @@ class TransactionalCollectionTest {
 		assertDoesNotThrow(() -> {
 			try (Session _ = collection.newSession()) { }
 		});
+	}
+
+	@Test
+	void close_clearsInterruptWhileAborting_andRestoresIt() throws FailedMongoClientSessionException {
+		AtomicBoolean interruptedDuringAbort = new AtomicBoolean();
+		collection = TransactionalCollection.of(raw, client,
+			FindInterceptor.identity(), WriteInterceptor.identity(), CommitInterceptor.identity(),
+			() -> interruptedDuringAbort.set(Thread.currentThread().isInterrupted()));
+
+		Session session = collection.newSession();
+		collection.ensureTransactionStarted();
+		collection.insertOne(new BsonDocument("_id", new BsonString("doc1")));
+
+		Thread.currentThread().interrupt();
+		try {
+			session.close();
+			assertFalse(interruptedDuringAbort.get(),
+				"The interrupt must be cleared while the transaction is aborted");
+			assertTrue(Thread.currentThread().isInterrupted(),
+				"The interrupt must be restored after the session is closed");
+		} finally {
+			Thread.interrupted();
+		}
 	}
 
 	@Test

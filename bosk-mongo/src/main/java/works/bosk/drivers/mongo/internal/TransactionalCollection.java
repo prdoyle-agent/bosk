@@ -151,26 +151,39 @@ class TransactionalCollection {
 
 		@Override
 		public void close() {
-			boolean hadActiveTransaction = clientSession.hasActiveTransaction();
+			// Cleanup must not be defeated by an interrupt: the MongoDB driver's
+			// abortTransaction() silently gives up if it can't reach the server,
+			// which would leave the transaction open until the connection or the
+			// server reaps it. Interrupts are expected here (shutdown and test
+			// timeouts interrupt threads), so clear the flag while we abort and
+			// close, then restore it.
+			boolean interrupted = Thread.interrupted();
 			try {
-				if (hadActiveTransaction) {
-					LOGGER.debug("Unsuccessful session; aborting transaction");
-					sessionInterceptor.beforeAbortAttempt();
-					clientSession.abortTransaction();
+				boolean hadActiveTransaction = clientSession.hasActiveTransaction();
+				try {
+					if (hadActiveTransaction) {
+						LOGGER.debug("Unsuccessful session; aborting transaction");
+						sessionInterceptor.beforeAbortAttempt();
+						clientSession.abortTransaction();
+					}
+				} finally {
+					// The MongoDB driver's own ClientSession.close() aborts any active
+					// transaction, so we must close it even if the explicit abort above
+					// failed.
+					if (LOGGER.isDebugEnabled()) {
+						LOGGER.debug("Close session {} active={} interrupted={} lsid={}",
+							name, hadActiveTransaction, interrupted, lsid());
+					}
+					try {
+						clientSession.close();
+					} finally {
+						currentSession.remove();
+						MDC.put(MdcKeys.TRANSACTION, oldMDC);
+					}
 				}
 			} finally {
-				// The MongoDB driver's own ClientSession.close() aborts any active
-				// transaction, so we must close it even if the explicit abort above
-				// failed (for example, if the thread was interrupted).
-				if (LOGGER.isDebugEnabled()) {
-					LOGGER.debug("Close session {} active={} interrupted={} lsid={}",
-						name, hadActiveTransaction, Thread.currentThread().isInterrupted(), lsid());
-				}
-				try {
-					clientSession.close();
-				} finally {
-					currentSession.remove();
-					MDC.put(MdcKeys.TRANSACTION, oldMDC);
+				if (interrupted) {
+					Thread.currentThread().interrupt();
 				}
 			}
 		}
