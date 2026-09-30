@@ -201,6 +201,10 @@ class ChangeReceiver implements Closeable {
 						} catch (TimeoutException e) {
 							disconnect("Timed out waiting for bosk state to initialize", REMEDY_RETURN, e);
 							return;
+						} catch (ImmediateReconnectException e) {
+							addContextToException(e);
+							LOGGER.debug("Reconnecting immediately after a revision disruption", e);
+							continue;
 						} catch (DisconnectedException e) {
 							// Don't call disconnect: we're already disconnected
 							addContextToException(e);
