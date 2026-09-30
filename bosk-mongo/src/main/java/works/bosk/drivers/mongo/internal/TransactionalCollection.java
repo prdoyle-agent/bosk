@@ -100,7 +100,9 @@ class TransactionalCollection {
 			}
 			currentSession.set(this);
 			MDC.put(MdcKeys.TRANSACTION, name);
-			LOGGER.debug("Begin session");
+			if (LOGGER.isDebugEnabled()) {
+				LOGGER.debug("Begin session {} lsid={}", name, lsid());
+			}
 		}
 
 		/**
@@ -122,7 +124,9 @@ class TransactionalCollection {
 			if (clientSession.hasActiveTransaction()) {
 				int retriesRemaining = 2;
 				while (true) {
-					LOGGER.debug("Commit transaction");
+					if (LOGGER.isDebugEnabled()) {
+						LOGGER.debug("Commit transaction {} lsid={} txnNumber={}", name, lsid(), txnNumber());
+					}
 					try {
 						clientSession.commitTransaction();
 						commitInterceptor.afterCommitAttempt();
@@ -147,8 +151,9 @@ class TransactionalCollection {
 
 		@Override
 		public void close() {
+			boolean hadActiveTransaction = clientSession.hasActiveTransaction();
 			try {
-				if (clientSession.hasActiveTransaction()) {
+				if (hadActiveTransaction) {
 					LOGGER.debug("Unsuccessful session; aborting transaction");
 					sessionInterceptor.beforeAbortAttempt();
 					clientSession.abortTransaction();
@@ -157,7 +162,10 @@ class TransactionalCollection {
 				// The MongoDB driver's own ClientSession.close() aborts any active
 				// transaction, so we must close it even if the explicit abort above
 				// failed (for example, if the thread was interrupted).
-				LOGGER.debug("Close session");
+				if (LOGGER.isDebugEnabled()) {
+					LOGGER.debug("Close session {} active={} interrupted={} lsid={}",
+						name, hadActiveTransaction, Thread.currentThread().isInterrupted(), lsid());
+				}
 				try {
 					clientSession.close();
 				} finally {
@@ -165,6 +173,23 @@ class TransactionalCollection {
 					MDC.put(MdcKeys.TRANSACTION, oldMDC);
 				}
 			}
+		}
+
+		/**
+		 * The MongoDB server session id, for correlating this session with
+		 * the database's own view (for example, the transactions reported by
+		 * {@code currentOp}). Intended for {@code debug} logs.
+		 */
+		private String lsid() {
+			return String.valueOf(clientSession.getServerSession().getIdentifier());
+		}
+
+		/**
+		 * The current transaction number, for correlating this session's
+		 * transactions with the database's own view. Intended for {@code debug} logs.
+		 */
+		private long txnNumber() {
+			return clientSession.getServerSession().getTransactionNumber();
 		}
 
 		private static final Logger LOGGER = LoggerFactory.getLogger(Session.class);
@@ -189,7 +214,9 @@ class TransactionalCollection {
 			throw new IllegalStateException("No active session");
 		} else if (!session.clientSession.hasActiveTransaction()) {
 			session.clientSession.startTransaction();
-			LOGGER.debug("Start transaction");
+			if (LOGGER.isDebugEnabled()) {
+				LOGGER.debug("Start transaction {} lsid={} txnNumber={}", session.name, session.lsid(), session.txnNumber());
+			}
 		}
 	}
 

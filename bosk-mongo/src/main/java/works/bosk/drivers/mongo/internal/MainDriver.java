@@ -586,6 +586,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		try {
 			action.close();
 		} catch (Exception e) {
+			LOGGER.warn("Exception while closing; will be reported together with any others", e);
 			suppressed.add(e);
 		}
 	}
