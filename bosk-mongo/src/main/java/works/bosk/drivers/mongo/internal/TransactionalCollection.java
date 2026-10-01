@@ -100,9 +100,7 @@ class TransactionalCollection {
 			}
 			currentSession.set(this);
 			MDC.put(MdcKeys.TRANSACTION, name);
-			if (LOGGER.isDebugEnabled()) {
-				LOGGER.debug("Begin session {} lsid={}", name, lsid());
-			}
+			LOGGER.debug("Begin session {} lsid={}", name, lsid());
 		}
 
 		/**
@@ -124,9 +122,7 @@ class TransactionalCollection {
 			if (clientSession.hasActiveTransaction()) {
 				int retriesRemaining = 2;
 				while (true) {
-					if (LOGGER.isDebugEnabled()) {
-						LOGGER.debug("Commit transaction {} lsid={} txnNumber={}", name, lsid(), txnNumber());
-					}
+					LOGGER.debug("Commit transaction {} lsid={} txnNumber={}", name, lsid(), txnNumber());
 					try {
 						clientSession.commitTransaction();
 						commitInterceptor.afterCommitAttempt();
@@ -170,10 +166,8 @@ class TransactionalCollection {
 					// The MongoDB driver's own ClientSession.close() aborts any active
 					// transaction, so we must close it even if the explicit abort above
 					// failed.
-					if (LOGGER.isDebugEnabled()) {
-						LOGGER.debug("Close session {} active={} interrupted={} lsid={}",
-							name, hadActiveTransaction, interrupted, lsid());
-					}
+					LOGGER.debug("Close session {} active={} interrupted={} lsid={}",
+						name, hadActiveTransaction, interrupted, lsid());
 					try {
 						clientSession.close();
 					} finally {
@@ -227,9 +221,7 @@ class TransactionalCollection {
 			throw new IllegalStateException("No active session");
 		} else if (!session.clientSession.hasActiveTransaction()) {
 			session.clientSession.startTransaction();
-			if (LOGGER.isDebugEnabled()) {
-				LOGGER.debug("Start transaction {} lsid={} txnNumber={}", session.name, session.lsid(), session.txnNumber());
-			}
+			LOGGER.debug("Start transaction {} lsid={} txnNumber={}", session.name, session.lsid(), session.txnNumber());
 		}
 	}
 
