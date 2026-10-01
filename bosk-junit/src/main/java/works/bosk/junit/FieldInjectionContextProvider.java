@@ -44,7 +44,10 @@ public class FieldInjectionContextProvider implements ClassTemplateInvocationCon
 	@Override
 	public Stream<ClassTemplateInvocationContext> provideClassTemplateInvocationContexts(ExtensionContext context) {
 		List<Field> injectedFields = getInjectedFields(context);
-		Class<?> templateClass = context.getRequiredTestClass();
+		// The class this invocation was created for. When a nested test runs, the
+		// class template that injects its fields is the enclosing class, and these
+		// fields belong to that enclosing class's own instance.
+		Class<?> testClass = context.getRequiredTestClass();
 
 		List<Branch> branches = computeBranchesForFields(context);
 		return branches.stream().flatMap(branch -> {
@@ -84,8 +87,19 @@ public class FieldInjectionContextProvider implements ClassTemplateInvocationCon
 
 					@Override
 					public List<Extension> getAdditionalExtensions() {
-						return List.of((TestInstancePostProcessor) (testInstance, _) ->
-							setInjectedFields(testInstance, templateClass, fieldValueMap, injectedFields));
+						return List.of((TestInstancePostProcessor) (testInstance, _) -> {
+							// JUnit also invokes this post-processor, as an inherited
+							// extension, on any nested test classes. Those instances
+							// belong to a different class template, and writing the
+							// enclosing class's fields to them would either throw or
+							// clobber the nested instance's own injected fields.
+							if (testInstance.getClass() == testClass) {
+								setInjectedFields(testInstance, fieldValueMap, injectedFields);
+							} else {
+								LOGGER.debug("Skipping field injection for {} into {}",
+									testClass.getSimpleName(), testInstance.getClass().getSimpleName());
+							}
+						});
 					}
 
 					@Override
@@ -105,29 +119,17 @@ public class FieldInjectionContextProvider implements ClassTemplateInvocationCon
 	}
 
 	/**
-	 * Set the field values on the instance belonging to this class template.
-	 * <p>
-	 * These fields belong to an instance of {@code templateClass}. Note that JUnit
-	 * also invokes this post-processor, as an inherited extension, on any nested
-	 * test classes; those instances belong to a different class template, and
-	 * writing the enclosing class's fields to them would either throw (if the
-	 * field's declaring class is not in the nested instance's hierarchy) or
-	 * clobber the nested instance's own injected fields. So we only act on the
-	 * instance that this invocation was created for.
+	 * Set the field values on the test instance.
 	 */
-	private void setInjectedFields(Object testInstance, Class<?> templateClass, Map<Field, Object> fieldValueMap, List<Field> injectedFields) {
-		if (testInstance.getClass() == templateClass) {
-			for (Field field : injectedFields) {
-				Object value = fieldValueMap.get(field);
-				try {
-					setAccessible(field);
-					field.set(testInstance, value);
-				} catch (IllegalAccessException e) {
-					throw new ParameterResolutionException("Cannot set field " + field, e);
-				}
+	private void setInjectedFields(Object testInstance, Map<Field, Object> fieldValueMap, List<Field> injectedFields) {
+		for (Field field : injectedFields) {
+			Object value = fieldValueMap.get(field);
+			try {
+				setAccessible(field);
+				field.set(testInstance, value);
+			} catch (IllegalAccessException e) {
+				throw new ParameterResolutionException("Cannot set field " + field, e);
 			}
-		} else {
-			LOGGER.debug("Skipping injection of {} fields into {}", templateClass.getSimpleName(), testInstance.getClass().getSimpleName());
 		}
 	}
 
