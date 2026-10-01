@@ -563,16 +563,16 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	public void close() {
 		// Each step is attempted even if an earlier one fails, because closing the
 		// MongoClients is what aborts any transaction the session's own close missed.
-		var suppressed = new ArrayList<Exception>();
-		closeQuietly(receiver::close, suppressed);
-		closeQuietly(formatDriver::close, suppressed);
+		var suppressedExceptions = new ArrayList<Exception>();
+		closeQuietly(receiver::close, suppressedExceptions);
+		closeQuietly(formatDriver::close, suppressedExceptions);
 		if (!isClosed.getAndSet(true)) {
 			// It's important we don't call these twice, or else they will throw
-			closeables.forEach(closeable -> closeQuietly(closeable::close, suppressed));
+			closeables.forEach(closeable -> closeQuietly(closeable::close, suppressedExceptions));
 		}
-		if (!suppressed.isEmpty()) {
+		if (!suppressedExceptions.isEmpty()) {
 			var e = new IllegalStateException("Exceptions occurred while closing MainDriver");
-			suppressed.forEach(e::addSuppressed);
+			suppressedExceptions.forEach(e::addSuppressed);
 			throw e;
 		}
 	}
@@ -582,12 +582,12 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		void close() throws Exception;
 	}
 
-	private static void closeQuietly(CloseAction action, List<Exception> suppressed) {
+	private static void closeQuietly(CloseAction action, List<Exception> suppressedExceptions) {
 		try {
 			action.close();
 		} catch (Exception e) {
 			LOGGER.warn("Exception while closing; will be reported together with any others", e);
-			suppressed.add(e);
+			suppressedExceptions.add(e);
 		}
 	}
 
