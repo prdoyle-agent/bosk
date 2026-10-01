@@ -44,6 +44,7 @@ public class FieldInjectionContextProvider implements ClassTemplateInvocationCon
 	@Override
 	public Stream<ClassTemplateInvocationContext> provideClassTemplateInvocationContexts(ExtensionContext context) {
 		List<Field> injectedFields = getInjectedFields(context);
+		Class<?> templateClass = context.getRequiredTestClass();
 
 		List<Branch> branches = computeBranchesForFields(context);
 		return branches.stream().flatMap(branch -> {
@@ -84,7 +85,7 @@ public class FieldInjectionContextProvider implements ClassTemplateInvocationCon
 					@Override
 					public List<Extension> getAdditionalExtensions() {
 						return List.of((TestInstancePostProcessor) (testInstance, _) ->
-							setInjectedFields(testInstance, fieldValueMap, injectedFields));
+							setInjectedFields(testInstance, templateClass, fieldValueMap, injectedFields));
 					}
 
 					@Override
@@ -104,17 +105,29 @@ public class FieldInjectionContextProvider implements ClassTemplateInvocationCon
 	}
 
 	/**
-	 * Set the field values on the test instance.
+	 * Set the field values on the instance belonging to this class template.
+	 * <p>
+	 * These fields belong to an instance of {@code templateClass}. Note that JUnit
+	 * also invokes this post-processor, as an inherited extension, on any nested
+	 * test classes; those instances belong to a different class template, and
+	 * writing the enclosing class's fields to them would either throw (if the
+	 * field's declaring class is not in the nested instance's hierarchy) or
+	 * clobber the nested instance's own injected fields. So we only act on the
+	 * instance that this invocation was created for.
 	 */
-	private void setInjectedFields(Object testInstance, Map<Field, Object> fieldValueMap, List<Field> injectedFields) {
-		for (Field field : injectedFields) {
-			Object value = fieldValueMap.get(field);
-			try {
-				setAccessible(field);
-				field.set(testInstance, value);
-			} catch (IllegalAccessException e) {
-				throw new ParameterResolutionException("Cannot set field " + field, e);
+	private void setInjectedFields(Object testInstance, Class<?> templateClass, Map<Field, Object> fieldValueMap, List<Field> injectedFields) {
+		if (testInstance.getClass() == templateClass) {
+			for (Field field : injectedFields) {
+				Object value = fieldValueMap.get(field);
+				try {
+					setAccessible(field);
+					field.set(testInstance, value);
+				} catch (IllegalAccessException e) {
+					throw new ParameterResolutionException("Cannot set field " + field, e);
+				}
 			}
+		} else {
+			LOGGER.debug("Skipping injection of {} fields into {}", templateClass.getSimpleName(), testInstance.getClass().getSimpleName());
 		}
 	}
 
