@@ -179,6 +179,11 @@ class ChangeReceiver implements Closeable {
 									return;
 								}
 							}
+						} catch (FormatChangedException e) {
+							// An expected consequence of a refurbish to a different format,
+							// so a reload is all that's required, not a warning.
+							disconnectExpected("Database format changed", REMEDY_CONTINUE, e);
+							continue;
 						} catch (UnprocessableEventException | UnexpectedEventProcessingException e) {
 							disconnect("Unable to process MongoDB change event", REMEDY_CONTINUE, e);
 							// Reconnection will skip this event, so it's safe to try it right away
@@ -204,7 +209,7 @@ class ChangeReceiver implements Closeable {
 						} catch (ImmediateReconnectException e) {
 							// Don't call disconnect: we're already disconnected
 							addContextToException(e);
-							LOGGER.warn("Driver is disconnected; will retry immediately", e);
+							LOGGER.info("Driver is disconnected; will retry immediately", e);
 							continue;
 						} catch (DisconnectedException e) {
 							// Don't call disconnect: we're already disconnected
@@ -239,13 +244,31 @@ class ChangeReceiver implements Closeable {
 	}
 
 	private void disconnect(String description, String remedy, Throwable e) {
+		disconnect(LOGGER::warn, description, remedy, e);
+	}
+
+	/**
+	 * Like {@link #disconnect(String, String, Throwable)},
+	 * but logs at {@code info} because the condition is expected,
+	 * such as a change to a different database format.
+	 */
+	private void disconnectExpected(String description, String remedy, Throwable e) {
+		disconnect(LOGGER::info, description, remedy, e);
+	}
+
+	private void disconnect(LogAction log, String description, String remedy, Throwable e) {
 		addContextToException(e);
 		if (isClosed) {
 			LOGGER.debug("(Driver is already closed) {}", description, e);
 		} else {
-			LOGGER.warn("{}; {}", description, remedy, e);
+			log.log("{}; {}", description, remedy, e);
 		}
 		listener.onDisconnect(e);
+	}
+
+	@FunctionalInterface
+	private interface LogAction {
+		void log(String format, Object... args);
 	}
 
 	private void addContextToException(Throwable x) {

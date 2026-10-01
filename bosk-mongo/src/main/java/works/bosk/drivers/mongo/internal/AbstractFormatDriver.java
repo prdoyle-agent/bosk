@@ -196,7 +196,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 				throw new UnprocessableEventException("Invalid manifest", e, event.getOperationType());
 			}
 			if (!manifest.equals(effectiveManifest)) {
-				throw new UnprocessableEventException("Manifest indicates format has changed", event.getOperationType());
+				throw new FormatChangedException("Manifest indicates format has changed", event.getOperationType());
 			}
 		} else {
 			// We always use INSERT/REPLACE to update the manifest;
