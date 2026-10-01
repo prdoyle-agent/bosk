@@ -38,6 +38,8 @@ class NestedInjectionTests {
 	static final Set<String> dependentInnerObservations = ConcurrentHashMap.newKeySet();
 	static final Set<String> namedDimensionObservations = ConcurrentHashMap.newKeySet();
 	static final Set<String> injectorMethodObservations = ConcurrentHashMap.newKeySet();
+	static final Set<String> enclosingSharedFieldObservations = ConcurrentHashMap.newKeySet();
+	static final Set<String> nestedSharedFieldObservations = ConcurrentHashMap.newKeySet();
 
 	@Nested
 	@InjectFields
@@ -154,6 +156,36 @@ class NestedInjectionTests {
 		}
 	}
 
+	/**
+	 * The enclosing and nested classes both inherit an {@code @Injected} field
+	 * from a shared base, but resolve it from different injectors. Each instance
+	 * must keep its own value: writing the enclosing value to the nested instance
+	 * would clobber (or, if the field were not inherited, throw).
+	 */
+	abstract static class SharedFieldBase {
+		@Injected SharedFieldValue sharedFieldValue;
+	}
+
+	@Nested
+	@InjectFields
+	@InjectFrom({EnclosingSharedInjector.class})
+	class EnclosingSharedField extends SharedFieldBase {
+		@Test
+		void enclosingUsesItsOwnInjector() {
+			enclosingSharedFieldObservations.add(sharedFieldValue.toString());
+		}
+
+		@Nested
+		@InjectFields
+		@InjectFrom({NestedSharedInjector.class})
+		class NestedSharedField extends SharedFieldBase {
+			@Test
+			void nestedKeepsItsOwnValue() {
+				nestedSharedFieldObservations.add(EnclosingSharedField.this.sharedFieldValue + ":" + sharedFieldValue);
+			}
+		}
+	}
+
 	@AfterAll
 	static void checkAllObservations() {
 		assertEquals(Set.of(
@@ -192,6 +224,15 @@ class NestedInjectionTests {
 			"O1:M1", "O1:M2",
 			"O2:M1", "O2:M2"
 		), injectorMethodObservations, "A nested @InjectorMethod should work");
+
+		assertEquals(Set.of("E1", "E2"), enclosingSharedFieldObservations,
+			"The enclosing class should use its own injector");
+
+		assertEquals(Set.of(
+			"E1:N1", "E1:N2",
+			"E2:N1", "E2:N2"
+		), nestedSharedFieldObservations,
+			"A nested class sharing an inherited field should keep its own value, not the enclosing class's");
 	}
 
 	enum OuterValue { O1, O2 }
@@ -204,6 +245,13 @@ class NestedInjectionTests {
 		@Override
 		public String toString() {
 			return "derived-from-" + base;
+		}
+	}
+
+	record SharedFieldValue(String name) {
+		@Override
+		public String toString() {
+			return name;
 		}
 	}
 
@@ -252,6 +300,30 @@ class NestedInjectionTests {
 		@Override
 		public List<DerivedInnerValue> values() {
 			return List.of(new DerivedInnerValue(outerValue));
+		}
+	}
+
+	record EnclosingSharedInjector() implements Injector {
+		@Override
+		public boolean supports(AnnotatedElement element, Class<?> elementType) {
+			return elementType == SharedFieldValue.class;
+		}
+
+		@Override
+		public List<SharedFieldValue> values() {
+			return List.of(new SharedFieldValue("E1"), new SharedFieldValue("E2"));
+		}
+	}
+
+	record NestedSharedInjector() implements Injector {
+		@Override
+		public boolean supports(AnnotatedElement element, Class<?> elementType) {
+			return elementType == SharedFieldValue.class;
+		}
+
+		@Override
+		public List<SharedFieldValue> values() {
+			return List.of(new SharedFieldValue("N1"), new SharedFieldValue("N2"));
 		}
 	}
 
