@@ -97,9 +97,16 @@ public class ParameterInjectionContextProvider implements TestTemplateInvocation
 	}
 
 	private Branch getClassLevelBranch(ExtensionContext context) {
+		// Store.get() automatically walks up the context hierarchy,
+		// so the branch stored in ClassTemplateInvocationContext will be found
 		Branch branch = InjectionSupport.enclosingBranch(context);
-		LOGGER.debug("Continuing with branch from field injection: {}", branch);
-		return branch;
+		if (branch == null) {
+			LOGGER.debug("No field injection detected; starting with empty branch");
+			return Branch.empty();
+		} else {
+			LOGGER.debug("Continuing with branch from field injection: {}", branch);
+			return branch;
+		}
 	}
 
 	private static final Logger LOGGER = LoggerFactory.getLogger(ParameterInjectionContextProvider.class);

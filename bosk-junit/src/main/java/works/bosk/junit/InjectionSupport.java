@@ -43,22 +43,23 @@ class InjectionSupport {
 	 * Compute branches for class-level injected fields.
 	 */
 	static List<Branch> computeBranchesForFields(ExtensionContext context) {
-		return computeBranches(context, getInjectedFields(context), enclosingBranch(context), (branch, element) ->
+		Branch enclosing = enclosingBranch(context);
+		Branch startingBranch = enclosing == null ? Branch.empty() : enclosing;
+		return computeBranches(context, getInjectedFields(context), startingBranch, (branch, element) ->
 			branch.keyForField((Field) element));
 	}
 
 	/**
 	 * The injection branch established by the closest enclosing class template
-	 * invocation, or {@link Branch#empty()} if this test is not enclosed by one.
+	 * invocation, or {@code null} if this test is not enclosed by one.
 	 * <p>
 	 * The context store is hierarchical, so looking up the branch in the current
 	 * context finds the one stored by the invocation that encloses this test.
 	 * That is what allows a nested test class to share dimensions with the class
 	 * that encloses it rather than expanding them from scratch.
 	 */
-	static Branch enclosingBranch(ExtensionContext context) {
-		Branch branch = context.getStore(NAMESPACE).get(BRANCH_KEY, Branch.class);
-		return branch == null ? Branch.empty() : branch;
+	static @Nullable Branch enclosingBranch(ExtensionContext context) {
+		return context.getStore(NAMESPACE).get(BRANCH_KEY, Branch.class);
 	}
 
 	/**
