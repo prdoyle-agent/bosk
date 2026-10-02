@@ -244,7 +244,7 @@ class ChangeReceiver implements Closeable {
 	}
 
 	private void disconnect(String description, String remedy, Throwable e) {
-		disconnect(LOGGER::warn, description, remedy, e);
+		disconnect(false, description, remedy, e);
 	}
 
 	/**
@@ -253,22 +253,19 @@ class ChangeReceiver implements Closeable {
 	 * such as a change to a different database format.
 	 */
 	private void disconnectExpected(String description, String remedy, Throwable e) {
-		disconnect(LOGGER::info, description, remedy, e);
+		disconnect(true, description, remedy, e);
 	}
 
-	private void disconnect(LogAction log, String description, String remedy, Throwable e) {
+	private void disconnect(boolean expected, String description, String remedy, Throwable e) {
 		addContextToException(e);
 		if (isClosed) {
 			LOGGER.debug("(Driver is already closed) {}", description, e);
+		} else if (expected) {
+			LOGGER.info("{}; {}", description, remedy, e);
 		} else {
-			log.log("{}; {}", description, remedy, e);
+			LOGGER.warn("{}; {}", description, remedy, e);
 		}
 		listener.onDisconnect(e);
-	}
-
-	@FunctionalInterface
-	private interface LogAction {
-		void log(String format, Object... args);
 	}
 
 	private void addContextToException(Throwable x) {
