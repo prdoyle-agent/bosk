@@ -253,6 +253,16 @@ class ChangeReceiver implements Closeable {
 		listener.onDisconnect(e);
 	}
 
+	/**
+	 * Like {@link #disconnect(String, String, Throwable)},
+	 * but for a disconnection caused by something expected,
+	 * such as another replica refurbishing the collection to a different format,
+	 * so it logs at {@code info} rather than {@code warn}.
+	 * <p>
+	 * It is a separate method rather than a parameterized log level
+	 * because a level-parameterized call would bypass the logging system's filters,
+	 * defeating {@code ReplayLogsOnFailure}, which replays suppressed logs when a test fails.
+	 */
 	private void disconnectExpected(String description, String remedy, Throwable e) {
 		addContextToException(e);
 		if (isClosed) {
