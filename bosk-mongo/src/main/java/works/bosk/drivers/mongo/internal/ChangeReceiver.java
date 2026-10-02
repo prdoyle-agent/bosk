@@ -244,26 +244,21 @@ class ChangeReceiver implements Closeable {
 	}
 
 	private void disconnect(String description, String remedy, Throwable e) {
-		disconnect(false, description, remedy, e);
-	}
-
-	/**
-	 * Like {@link #disconnect(String, String, Throwable)},
-	 * but logs at {@code info} because the condition is expected,
-	 * such as a change to a different database format.
-	 */
-	private void disconnectExpected(String description, String remedy, Throwable e) {
-		disconnect(true, description, remedy, e);
-	}
-
-	private void disconnect(boolean expected, String description, String remedy, Throwable e) {
 		addContextToException(e);
 		if (isClosed) {
 			LOGGER.debug("(Driver is already closed) {}", description, e);
-		} else if (expected) {
-			LOGGER.info("{}; {}", description, remedy, e);
 		} else {
 			LOGGER.warn("{}; {}", description, remedy, e);
+		}
+		listener.onDisconnect(e);
+	}
+
+	private void disconnectExpected(String description, String remedy, Throwable e) {
+		addContextToException(e);
+		if (isClosed) {
+			LOGGER.debug("(Driver is already closed) {}", description, e);
+		} else {
+			LOGGER.info("{}; {}", description, remedy, e);
 		}
 		listener.onDisconnect(e);
 	}
