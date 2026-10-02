@@ -15,7 +15,7 @@ import com.mongodb.client.model.changestream.OperationType;
  * so that a caller handling unprocessable events must decide explicitly
  * what to do about a format change.
  */
-class FormatChangedException extends Exception {
+public class FormatChangedException extends Exception {
 	FormatChangedException(String message, OperationType operationType) {
 		super(message + ": " + operationType.name());
 	}
