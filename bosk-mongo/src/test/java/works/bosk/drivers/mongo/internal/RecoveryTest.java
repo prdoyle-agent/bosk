@@ -74,7 +74,6 @@ import static works.bosk.testing.BoskTestUtils.boskName;
 class RecoveryTest {
 
 	abstract static class RecoveryTestBase extends AbstractMongoDriverTest {
-		@Injected FlushOrWait flushOrWait;
 		ErrorRecordingChangeListener.ErrorRecorder errorRecorder;
 
 		@BeforeEach
@@ -95,6 +94,71 @@ class RecoveryTest {
 		void resetErrorRecording() {
 			MainDriver.resetProbes();
 		}
+
+		/**
+		 * Creates a bosk that writes the given distinctive state to the database, waits
+		 * for the write to land, and closes it. This is setup rather than a liveness
+		 * assertion, so it always flushes.
+		 */
+		TestEntity initializeDatabase(String distinctiveString) {
+			try {
+				AtomicReference<MongoDriver> driverRef = new AtomicReference<>();
+				Bosk<TestEntity> prepBosk = new Bosk<>(
+					boskName("Prep " + getClass().getSimpleName()),
+					TestEntity.class,
+					bosk -> initialRootWithNestedSideTable(bosk).withString(distinctiveString),
+					BoskConfig.<TestEntity>builder().driverFactory((b, d) -> {
+						var mongoDriver = (MongoDriver) driverFactory.build(b, d);
+						driverRef.set(mongoDriver);
+						return mongoDriver;
+					}).build());
+				var driver = driverRef.get();
+				driver.flush();
+				driver.close();
+
+				return initialRootWithNestedSideTable(prepBosk).withString(distinctiveString);
+			} catch (Exception e) {
+				throw new AssertionError(e);
+			}
+		}
+
+		void setRevision(long revisionNumber) {
+			mongoService.client()
+				.getDatabase(driverSettings.database())
+				.getCollection(driverSettings.collection())
+				.updateOne(
+					new BsonDocument(),
+					new BsonDocument("$set", new BsonDocument(Formatter.DocumentFields.revision.name(), new BsonInt64(revisionNumber))) // Value is ignored
+				);
+		}
+
+		/**
+		 * The recovery scenarios scatter and gather the whole state tree, so give the
+		 * initial state content at the nested graft points; otherwise a recovery bug
+		 * in the deep scatter would go unexercised.
+		 */
+		private static TestEntity initialRootWithNestedSideTable(Bosk<TestEntity> bosk) throws InvalidTypeException {
+			Refs refs = bosk.buildReferences(Refs.class);
+			Reference<Catalog<TestEntity>> entry123Catalog = refs.childCatalog(entity123);
+			Identifier s1ID = Identifier.from("s1");
+			TestEntity entry123 = TestEntity.empty(entity123, entry123Catalog)
+				.withSideTable(SideTable.of(
+					entry123Catalog,
+					s1ID,
+					TestEntity.empty(s1ID, entry123Catalog)
+						.withString("nested")));
+			return initialRoot(bosk).withCatalog(Catalog.of(
+				entry123,
+				TestEntity.empty(entity124, refs.childCatalog(entity124))
+			));
+		}
+	}
+
+	/**
+	 * Base for the disruption-recovery tests, which run once per {@link FlushOrWait} mode.
+	 */
+	abstract static class DisruptionRecoveryTestBase extends RecoveryTestBase {
+		@Injected FlushOrWait flushOrWait;
 
 		/**
 		 * Asserts that {@code actual} eventually equals {@code expected}.
@@ -134,33 +198,6 @@ class RecoveryTest {
 			}
 		}
 
-		/**
-		 * Creates a bosk that writes the given distinctive state to the database, waits
-		 * for the write to land, and closes it. This is setup rather than a liveness
-		 * assertion, so it always flushes.
-		 */
-		TestEntity initializeDatabase(String distinctiveString) {
-			try {
-				AtomicReference<MongoDriver> driverRef = new AtomicReference<>();
-				Bosk<TestEntity> prepBosk = new Bosk<>(
-					boskName("Prep " + getClass().getSimpleName()),
-					TestEntity.class,
-					bosk -> initialRootWithNestedSideTable(bosk).withString(distinctiveString),
-					BoskConfig.<TestEntity>builder().driverFactory((b, d) -> {
-						var mongoDriver = (MongoDriver) driverFactory.build(b, d);
-						driverRef.set(mongoDriver);
-						return mongoDriver;
-					}).build());
-				var driver = driverRef.get();
-				driver.flush();
-				driver.close();
-
-				return initialRootWithNestedSideTable(prepBosk).withString(distinctiveString);
-			} catch (Exception e) {
-				throw new AssertionError(e);
-			}
-		}
-
 		void testRecovery(Runnable disruptiveAction, Function<TestEntity, TestEntity> recoveryAction) throws IOException, InterruptedException {
 			LOGGER.debug("Setup database to beforeState");
 			TestEntity beforeState = initializeDatabase("before disruption");
@@ -196,43 +233,12 @@ class RecoveryTest {
 			bosk.driver().submitReplacement(bosk.rootReference(), updated);
 			assertEventuallyEquals(bosk, updated, () -> bosk.rootReference().value());
 		}
-
-		void setRevision(long revisionNumber) {
-			mongoService.client()
-				.getDatabase(driverSettings.database())
-				.getCollection(driverSettings.collection())
-				.updateOne(
-					new BsonDocument(),
-					new BsonDocument("$set", new BsonDocument(Formatter.DocumentFields.revision.name(), new BsonInt64(revisionNumber))) // Value is ignored
-				);
-		}
-
-		/**
-		 * The recovery scenarios scatter and gather the whole state tree, so give the
-		 * initial state content at the nested graft points; otherwise a recovery bug
-		 * in the deep scatter would go unexercised.
-		 */
-		private static TestEntity initialRootWithNestedSideTable(Bosk<TestEntity> bosk) throws InvalidTypeException {
-			Refs refs = bosk.buildReferences(Refs.class);
-			Reference<Catalog<TestEntity>> entry123Catalog = refs.childCatalog(entity123);
-			Identifier s1ID = Identifier.from("s1");
-			TestEntity entry123 = TestEntity.empty(entity123, entry123Catalog)
-				.withSideTable(SideTable.of(
-					entry123Catalog,
-					s1ID,
-					TestEntity.empty(s1ID, entry123Catalog)
-						.withString("nested")));
-			return initialRoot(bosk).withCatalog(Catalog.of(
-				entry123,
-				TestEntity.empty(entity124, refs.childCatalog(entity124))
-			));
-		}
 	}
 
 	@Nested
 	@InjectFields
 	@InjectFrom({FlushOrWait.class})
-	class FormatAgnosticRecovery extends RecoveryTestBase {
+	class FormatAgnosticRecovery extends DisruptionRecoveryTestBase {
 		@InjectorMethod
 		static Stream<ParameterSet> parameterSets() {
 			return TestParameters.driverSettings(
@@ -295,92 +301,12 @@ class RecoveryTest {
 					.drop();
 			}, (_) -> initializeDatabase("after drop"));
 		}
-
-		@Test
-		void stateDocumentDeletedBeforeStartup_failsOnInitialize(TestInfo testInfo) {
-			// Initialize the database with content that differs from initialState
-			TestEntity beforeState = initializeDatabase("state document deleted");
-
-			// Delete all non-manifest documents, simulating a state document getting lost
-			mongoService.client()
-				.getDatabase(driverSettings.database())
-				.getCollection(driverSettings.collection(), BsonDocument.class)
-				.deleteMany(new BsonDocument("_id", new BsonDocument("$ne", MANIFEST_ID)));
-
-			// Starting a new Bosk in FAIL_FAST mode should throw because the
-			// manifest exists but the state document is missing
-			MongoDriverSettings failFastSettings = driverSettings.toBuilder()
-				.initialDatabaseUnavailableMode(InitialDatabaseUnavailableMode.FAIL_FAST)
-				.build();
-			DriverFactory<TestEntity> failFastFactory = DriverStack.of(
-				BoskLogFilter.withController(logController),
-				(info, downstream) ->
-					MongoDriver.<TestEntity>factory(
-						mongoService.clientSettings(testInfo),
-						failFastSettings,
-						new BsonSerializer()
-					).build(info, downstream)
-			);
-
-			assertThrows(InitialStateFailureException.class, () -> new Bosk<>(
-				boskName("stateDocDeleted"),
-				TestEntity.class,
-				AbstractMongoDriverTest::initialState,
-				BoskConfig.<TestEntity>builder()
-					.driverFactory(failFastFactory)
-					.build()
-			));
-		}
-
-		@Test
-		void revisionFieldMissingAtStartup_failsAsInvalidContents(TestInfo testInfo) {
-			// Initialize the database with content so the manifest and root document exist
-			initializeDatabase("revision field missing");
-
-			// Remove the revision field from the root document
-			mongoService.client()
-				.getDatabase(driverSettings.database())
-				.getCollection(driverSettings.collection(), BsonDocument.class)
-				.updateMany(
-					new BsonDocument(Formatter.DocumentFields.revision.name(), new BsonDocument("$exists", BsonBoolean.TRUE)),
-					new BsonDocument("$unset", new BsonDocument(Formatter.DocumentFields.revision.name(), BsonNull.VALUE)) // Value is ignored
-				);
-
-			// Starting a new Bosk in FAIL_FAST mode should throw because the database
-			// contents are invalid (the root document lacks the revision field),
-			// not because of a NullPointerException.
-			MongoDriverSettings failFastSettings = driverSettings.toBuilder()
-				.initialDatabaseUnavailableMode(InitialDatabaseUnavailableMode.FAIL_FAST)
-				.build();
-			DriverFactory<TestEntity> failFastFactory = DriverStack.of(
-				BoskLogFilter.withController(logController),
-				(info, downstream) ->
-					MongoDriver.<TestEntity>factory(
-						mongoService.clientSettings(testInfo),
-						failFastSettings,
-						new BsonSerializer()
-					).build(info, downstream)
-			);
-
-			InitialStateFailureException e = assertThrows(InitialStateFailureException.class, () -> new Bosk<>(
-				boskName("revisionFieldMissing"),
-				TestEntity.class,
-				AbstractMongoDriverTest::initialState,
-				BoskConfig.<TestEntity>builder()
-					.driverFactory(failFastFactory)
-					.build()
-			));
-			assertTrue(hasCause(e, InvalidCollectionContentsException.class),
-				"Missing revision field should be reported as invalid collection contents, but was: " + e);
-			assertFalse(hasCause(e, NullPointerException.class),
-				"Missing revision field must not cause a NullPointerException");
-		}
 	}
 
 	@Nested
 	@InjectFields
 	@InjectFrom({FlushOrWait.class})
-	class FormatSpecificRecovery extends RecoveryTestBase {
+	class FormatSpecificRecovery extends DisruptionRecoveryTestBase {
 		@InjectorMethod
 		static Stream<ParameterSet> parameterSets() {
 			return TestParameters.driverSettings(
@@ -481,6 +407,104 @@ class RecoveryTest {
 
 			LOGGER.debug("Ensure the driver recovers again");
 			assertEventuallyEquals(bosk, beforeState, () -> bosk.rootReference().value());
+		}
+	}
+
+	/**
+	 * Tests that starting up against a damaged collection fails cleanly.
+	 * These don't depend on {@link FlushOrWait}, so they run once rather than once per mode.
+	 */
+	@Nested
+	@InjectFields
+	class StartupFailures extends RecoveryTestBase {
+		@InjectorMethod
+		static Stream<ParameterSet> parameterSets() {
+			return TestParameters.driverSettings(
+				Stream.of(MongoDriverSettings.DatabaseFormat.SEQUOIA),
+				Stream.of(TestParameters.EventTiming.NORMAL)
+			).map(b -> b.applyDriverSettings(s -> s
+				.timescaleMS(SHORT_TIMESCALE)
+			));
+		}
+
+		@Test
+		void stateDocumentDeletedBeforeStartup_failsOnInitialize(TestInfo testInfo) {
+			// Initialize the database with content that differs from initialState
+			initializeDatabase("state document deleted");
+
+			// Delete all non-manifest documents, simulating a state document getting lost
+			mongoService.client()
+				.getDatabase(driverSettings.database())
+				.getCollection(driverSettings.collection(), BsonDocument.class)
+				.deleteMany(new BsonDocument("_id", new BsonDocument("$ne", MANIFEST_ID)));
+
+			// Starting a new Bosk in FAIL_FAST mode should throw because the
+			// manifest exists but the state document is missing
+			MongoDriverSettings failFastSettings = driverSettings.toBuilder()
+				.initialDatabaseUnavailableMode(InitialDatabaseUnavailableMode.FAIL_FAST)
+				.build();
+			DriverFactory<TestEntity> failFastFactory = DriverStack.of(
+				BoskLogFilter.withController(logController),
+				(info, downstream) ->
+					MongoDriver.<TestEntity>factory(
+						mongoService.clientSettings(testInfo),
+						failFastSettings,
+						new BsonSerializer()
+					).build(info, downstream)
+			);
+
+			assertThrows(InitialStateFailureException.class, () -> new Bosk<>(
+				boskName("stateDocDeleted"),
+				TestEntity.class,
+				AbstractMongoDriverTest::initialState,
+				BoskConfig.<TestEntity>builder()
+					.driverFactory(failFastFactory)
+					.build()
+			));
+		}
+
+		@Test
+		void revisionFieldMissingAtStartup_failsAsInvalidContents(TestInfo testInfo) {
+			// Initialize the database with content so the manifest and root document exist
+			initializeDatabase("revision field missing");
+
+			// Remove the revision field from the root document
+			mongoService.client()
+				.getDatabase(driverSettings.database())
+				.getCollection(driverSettings.collection(), BsonDocument.class)
+				.updateMany(
+					new BsonDocument(Formatter.DocumentFields.revision.name(), new BsonDocument("$exists", BsonBoolean.TRUE)),
+					new BsonDocument("$unset", new BsonDocument(Formatter.DocumentFields.revision.name(), BsonNull.VALUE)) // Value is ignored
+				);
+
+			// Starting a new Bosk in FAIL_FAST mode should throw because the database
+			// contents are invalid (the root document lacks the revision field),
+			// not because of a NullPointerException.
+			MongoDriverSettings failFastSettings = driverSettings.toBuilder()
+				.initialDatabaseUnavailableMode(InitialDatabaseUnavailableMode.FAIL_FAST)
+				.build();
+			DriverFactory<TestEntity> failFastFactory = DriverStack.of(
+				BoskLogFilter.withController(logController),
+				(info, downstream) ->
+					MongoDriver.<TestEntity>factory(
+						mongoService.clientSettings(testInfo),
+						failFastSettings,
+						new BsonSerializer()
+					).build(info, downstream)
+			);
+
+			InitialStateFailureException e = assertThrows(InitialStateFailureException.class, () -> new Bosk<>(
+				boskName("revisionFieldMissing"),
+				TestEntity.class,
+				AbstractMongoDriverTest::initialState,
+				BoskConfig.<TestEntity>builder()
+					.driverFactory(failFastFactory)
+					.build()
+			));
+			assertTrue(hasCause(e, InvalidCollectionContentsException.class),
+				"Missing revision field should be reported as invalid collection contents, but was: " + e);
+			assertFalse(hasCause(e, NullPointerException.class),
+				"Missing revision field must not cause a NullPointerException");
 		}
 	}
 
