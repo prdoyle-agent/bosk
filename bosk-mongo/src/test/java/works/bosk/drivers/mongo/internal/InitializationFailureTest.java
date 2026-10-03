@@ -15,6 +15,7 @@ import works.bosk.testing.drivers.state.TestEntity;
 import static ch.qos.logback.classic.Level.ERROR;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static works.bosk.drivers.mongo.MongoDriverSettings.InitialDatabaseUnavailableMode.FAIL_FAST;
+import static works.bosk.drivers.mongo.internal.MongoService.FailureMode.CLOSE;
 import static works.bosk.drivers.mongo.internal.TestParameters.ParameterSet;
 import static works.bosk.drivers.mongo.internal.TestParameters.SHORT_TIMESCALE;
 import static works.bosk.testing.BoskTestUtils.boskName;
@@ -40,8 +41,8 @@ public class InitializationFailureTest extends AbstractMongoDriverTest {
 	@DisruptsMongoProxy
 	void initialOutage_throws(TestInfo testInfo) {
 		logController.setLogging(ERROR, ChangeReceiver.class);
-		mongoService.cutConnection();
-		tearDownActions.add(()->mongoService.restoreConnection());
+		mongoService.disruptConnection(CLOSE);
+		tearDownActions.add(()->mongoService.restoreConnection(CLOSE));
 		assertThrows(InitialStateFailureException.class, ()->{
 			new Bosk<>(
 				boskName("Fail"),
