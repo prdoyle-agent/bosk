@@ -69,13 +69,13 @@ class ChangeReceiver implements Closeable {
 	private volatile @Nullable Thread thread = null;
 	private volatile boolean isClosed = false;
 
-	ChangeReceiver(String boskName, Identifier boskID, ChangeListener listener, MongoDriverSettings settings, MongoCollection<BsonDocument> collection) {
+	ChangeReceiver(String boskName, Identifier boskID, ChangeListener listener, MongoDriverSettings settings, long changeStreamMaxAwaitTimeMS, MongoCollection<BsonDocument> collection) {
 		this.boskName = boskName;
 		this.boskID = boskID;
 		this.listener = listener;
 		this.settings = settings;
 		this.creationPoint = new Exception("Additional context: ChangeReceiver creation stack trace:");
-		this.changeStreamIterable = collection.watch();
+		this.changeStreamIterable = collection.watch().maxAwaitTime(changeStreamMaxAwaitTimeMS, MILLISECONDS);
 		if (settings.initialDatabaseUnavailableMode() == FAIL_FAST) {
 			// User requested fail-fast behaviour; try to open the cursor right away
 			// to ensure the database is set up for change streams.
