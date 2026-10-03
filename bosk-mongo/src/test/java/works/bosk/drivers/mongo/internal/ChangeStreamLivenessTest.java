@@ -17,7 +17,6 @@ import works.bosk.junit.InjectFields;
 import works.bosk.junit.InjectorMethod;
 import works.bosk.logback.ReplayLogsOnFailure;
 
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -55,10 +54,8 @@ public class ChangeStreamLivenessTest extends AbstractMongoDriverTest {
 			MongoCollection<BsonDocument> collection = client
 				.getDatabase(driverSettings.database())
 				.getCollection(driverSettings.collection(), BsonDocument.class);
-			try (MongoChangeStreamCursor<ChangeStreamDocument<BsonDocument>> cursor = collection
-				.watch()
-				.maxAwaitTime(clients.changeStreamMaxAwaitTimeMS(), MILLISECONDS)
-				.cursor()
+			try (MongoChangeStreamCursor<ChangeStreamDocument<BsonDocument>> cursor =
+				ChangeReceiver.watch(collection, clients.changeStreamMaxAwaitTimeMS()).cursor()
 			) {
 				long pollInterval = clients.changeStreamMaxAwaitTimeMS();
 
