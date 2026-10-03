@@ -33,11 +33,14 @@ import works.bosk.drivers.ForwardingDriver;
 import works.bosk.drivers.mongo.BsonSerializer;
 import works.bosk.drivers.mongo.MongoDriver;
 import works.bosk.drivers.mongo.MongoDriverSettings;
+import works.bosk.drivers.mongo.PandoFormat;
 import works.bosk.drivers.mongo.exceptions.DisconnectedException;
 import works.bosk.drivers.mongo.internal.TestParameters.ParameterSet;
 import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.InvalidTypeException;
 import works.bosk.junit.InjectFields;
+import works.bosk.junit.InjectFrom;
+import works.bosk.junit.Injected;
 import works.bosk.junit.InjectorMethod;
 import works.bosk.libtesting.BlockingGate;
 import works.bosk.logback.BoskLogFilter;
@@ -55,7 +58,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static works.bosk.ListingEntry.LISTING_ENTRY;
-import static works.bosk.drivers.mongo.internal.MongoService.FailureMode.CLOSE;
 import static works.bosk.drivers.mongo.internal.TestParameters.SHORT_TIMESCALE;
 import static works.bosk.testing.BoskTestUtils.boskName;
 
@@ -66,9 +68,12 @@ import static works.bosk.testing.BoskTestUtils.boskName;
  * update.
  */
 @InjectFields
+@InjectFrom({MongoService.FailureMode.class})
 @ReplayLogsOnFailure
 public class ReconnectTest extends AbstractMongoDriverTest {
 	private static final String DISCONNECT_PROBE_ID = "disconnectProbe";
+
+	@Injected MongoService.FailureMode failureMode;
 
 	/**
 	 * We deliberately don't reference {@link MainDriver#MANIFEST_ID} here
@@ -94,7 +99,19 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 
 	@InjectorMethod
 	static Stream<ParameterSet> parameterSets() {
-		return TestParameters.standardDriverSettings();
+		// The disruption scenarios recover through format-specific state loading
+		// and event handling, so run them for one single-document format and one
+		// multi-document format. The other Pando layouts are covered by the
+		// conformance suite.
+		return TestParameters.driverSettings(
+			Stream.of(
+				MongoDriverSettings.DatabaseFormat.SEQUOIA,
+				PandoFormat.withGraftPoints("/catalog", "/sideTable")
+			),
+			Stream.of(TestParameters.EventTiming.NORMAL)
+		).map(b -> b.applyDriverSettings(s -> s
+			.timescaleMS(SHORT_TIMESCALE)
+		));
 	}
 
 	@Test
@@ -124,14 +141,14 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		errorRecorder.assertAllClear("before cut connection");
 
 		LOGGER.debug("Cut connection");
-		mongoService.disruptConnection(CLOSE);
-		tearDownActions.add(()->mongoService.restoreConnection(CLOSE));
+		mongoService.disruptConnection(failureMode);
+		tearDownActions.add(()->mongoService.restoreConnection(failureMode));
 
 		assertThrows(FlushFailureException.class, driver::flush);
 		assertThrows(FlushFailureException.class, latecomerBosk.driver()::flush);
 
 		LOGGER.debug("Reestablish connection");
-		mongoService.restoreConnection(CLOSE);
+		mongoService.restoreConnection(failureMode);
 
 		LOGGER.debug("Make a change to the bosk and verify that it gets through");
 		driver.submitReplacement(refs.listingEntry(entity123), LISTING_ENTRY);
@@ -190,8 +207,8 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		assertTrue(started, "The hook must start running");
 
 		LOGGER.debug("Cut connection and submit an update that fails, disconnecting the driver");
-		mongoService.disruptConnection(CLOSE);
-		tearDownActions.add(() -> mongoService.restoreConnection(CLOSE));
+		mongoService.disruptConnection(failureMode);
+		tearDownActions.add(() -> mongoService.restoreConnection(failureMode));
 
 		// The submit runs on a worker thread because, once it triggers the disconnect,
 		// it blocks waiting for the receiver to reconnect.
@@ -209,7 +226,7 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		assertTrue(interrupted, "The running hook must receive the interrupt when the receiver disconnects");
 
 		LOGGER.debug("Reestablish connection");
-		mongoService.restoreConnection(CLOSE);
+		mongoService.restoreConnection(failureMode);
 
 		driver.flush();
 		submitter.join(30_000);
@@ -253,8 +270,8 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		errorRecorder.assertAllClear("before cut connection");
 
 		LOGGER.debug("Cut connection");
-		mongoService.disruptConnection(CLOSE);
-		tearDownActions.add(()->mongoService.restoreConnection(CLOSE));
+		mongoService.disruptConnection(failureMode);
+		tearDownActions.add(()->mongoService.restoreConnection(failureMode));
 
 		assertThrows(FlushFailureException.class, driver::flush);
 
@@ -269,7 +286,7 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		});
 
 		LOGGER.debug("Reestablish connection");
-		mongoService.restoreConnection(CLOSE);
+		mongoService.restoreConnection(failureMode);
 
 		LOGGER.debug("Ensure populateListing hook has been triggered");
 		driver.flush();
@@ -294,8 +311,8 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		setLogging(ERROR, MainDriver.class, ChangeReceiver.class);
 
 		// Force the downstream driver to be used for initial state
-		mongoService.disruptConnection(CLOSE);
-		tearDownActions.add(() -> mongoService.restoreConnection(CLOSE));
+		mongoService.disruptConnection(failureMode);
+		tearDownActions.add(() -> mongoService.restoreConnection(failureMode));
 
 		IOException thrown = new IOException("downstream initial state failed");
 		var e = assertThrows(IllegalArgumentException.class, () -> new Bosk<>(
