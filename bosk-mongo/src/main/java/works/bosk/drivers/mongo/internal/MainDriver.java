@@ -268,7 +268,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// The change-stream client can't use the driver's operation timeout,
 			// because that would abort an idle cursor; a socket read timeout is a
 			// per-client setting, and a bounded one lets the cursor notice a silent
-			// partition (see changeStreamReadTimeout above).
+			// partition.
 			var changeStreamSettingsBuilder = MongoClientSettings.builder(commonSettingsBuilder.build())
 				.applyToSocketSettings(s -> s.readTimeout(changeStreamReadTimeout, MILLISECONDS))
 				;
