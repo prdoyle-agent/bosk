@@ -175,9 +175,9 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// throwing a FlushFailureException.)
 			flushTimeout = 4L * timescaleMS;
 
-			// The query client's operation timeout, mirrored here for the
-			// diagnostic summary; see ClientSettings for its rationale.
-			queryTimeout = 4L * timescaleMS;
+			// The query client's operation timeout, taken from ClientSettings so
+			// the diagnostic summary cannot drift from the client it describes.
+			queryTimeout = ClientSettings.queryTimeoutMS(timescaleMS);
 
 			// How long an operation waits for the change stream to recover and
 			// publish a new FormatDriver. This is the sum of the steps of one

@@ -19,21 +19,30 @@ record ClientSettings(
 	MongoClientSettings changeStream,
 	long changeStreamMaxAwaitTimeMS
 ) {
+	/**
+	 * The query client's operation timeout.
+	 * <p>
+	 * This uses the driver's "client-side operation timeout", which bounds each
+	 * database operation as a whole rather than each phase: server selection,
+	 * connection checkout, connecting, and reading the response all draw on
+	 * this single budget, and the driver derives each command's server-side
+	 * maxTimeMS from whatever remains.
+	 * <p>
+	 * It is deliberately the largest of the budgets, so that no single phase
+	 * can consume it and starve the command. Server selection gets half of it
+	 * (2 * timescaleMS, the same as the change-stream client) and connecting
+	 * gets a quarter, leaving the command at least the remaining quarter.
+	 * <p>
+	 * Exposed so {@link MainDriver}'s diagnostic summary can report the value
+	 * it actually uses, rather than duplicating the calculation.
+	 */
+	static long queryTimeoutMS(long timescaleMS) {
+		return 4L * timescaleMS;
+	}
+
 	static ClientSettings derive(MongoClientSettings base, MongoDriverSettings driverSettings) {
 		long timescaleMS = driverSettings.timescaleMS();
-
-		// The query client uses the driver's "client-side operation timeout",
-		// which bounds each database operation as a whole rather than each
-		// phase: server selection, connection checkout, connecting, and reading
-		// the response all draw on this single budget, and the driver derives
-		// each command's server-side maxTimeMS from whatever remains.
-		//
-		// It is deliberately the largest of the budgets, so that no single
-		// phase can consume it and starve the command. Server selection gets
-		// half of it (2 * timescaleMS, the same as the change-stream client)
-		// and connecting gets a quarter, leaving the command at least the
-		// remaining quarter.
-		long queryTimeout = 4L * timescaleMS;
+		long queryTimeout = queryTimeoutMS(timescaleMS);
 
 		// The change-stream client can't use the driver's operation timeout,
 		// because on a change stream an operation timeout is a CURSOR_LIFETIME
@@ -88,9 +97,8 @@ record ClientSettings(
 			.applyToSocketSettings(s -> s.readTimeout(changeStreamReadTimeout, MILLISECONDS))
 			.build();
 
-		// Queries must not hang indefinitely, so they use the driver's
-		// operation timeout (see queryTimeout above), which is deliberately
-		// larger than the phase budgets above.
+		// Queries must not hang indefinitely, so they use the driver's operation
+		// timeout, which is deliberately larger than the phase budgets above.
 		MongoClientSettings query = MongoClientSettings.builder(common)
 			.timeout(queryTimeout, MILLISECONDS)
 			.build();
