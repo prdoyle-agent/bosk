@@ -1,10 +1,7 @@
 package works.bosk.drivers.mongo.internal;
 
 import com.mongodb.MongoClientSettings;
-import com.mongodb.MongoClientSettings.Builder;
 import com.mongodb.MongoException;
-import com.mongodb.ReadConcern;
-import com.mongodb.WriteConcern;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.model.ReplaceOptions;
@@ -85,7 +82,6 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	private final long flushTimeout;
 	private final long queryTimeout;
 	private final long reinitializationTimeout;
-	private final long changeStreamReadTimeout;
 
 	/**
 	 * {@link MongoClient#close()} throws if called more than once.
@@ -179,17 +175,8 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// throwing a FlushFailureException.)
 			flushTimeout = 4L * timescaleMS;
 
-			// The query client uses the driver's "client-side operation timeout",
-			// which bounds each database operation as a whole rather than each
-			// phase: server selection, connection checkout, connecting, and reading
-			// the response all draw on this single budget, and the driver derives
-			// each command's server-side maxTimeMS from whatever remains.
-			//
-			// It is deliberately the largest of the budgets, so that no single
-			// phase can consume it and starve the command. Server selection gets
-			// half of it (2 * timescaleMS, the same as the change-stream client)
-			// and connecting gets a quarter, leaving the command at least the
-			// remaining quarter.
+			// The query client's operation timeout, mirrored here for the
+			// diagnostic summary; see ClientSettings for its rationale.
 			queryTimeout = 4L * timescaleMS;
 
 			// How long an operation waits for the change stream to recover and
@@ -205,89 +192,19 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// that is about to succeed.
 			reinitializationTimeout = 10L * timescaleMS;
 
-			// A healthy idle change stream still receives a response to each getMore,
-			// because the server's awaitData poll returns roughly once a second even
-			// when there are no events. A socket read timeout comfortably longer than
-			// that therefore never troubles a healthy cursor, but it turns a silent
-			// partition — on which the client would otherwise wait forever, since a
-			// read with no timeout never fails — into an ordinary read error.
-			// The floor keeps it longer than the server's poll interval even when
-			// timescaleMS is very small.
-			changeStreamReadTimeout = Math.max(timescaleMS, 5_000);
+			LOGGER.debug("Timeouts: timescale={}ms flushTimeout={}ms queryTimeout={}ms reinitializationTimeout={}ms",
+				timescaleMS, flushTimeout, queryTimeout, reinitializationTimeout);
 
-			LOGGER.debug("Timeouts: timescale={}ms flushTimeout={}ms queryTimeout={}ms reinitializationTimeout={}ms changeStreamReadTimeout={}ms",
-				timescaleMS, flushTimeout, queryTimeout, reinitializationTimeout, changeStreamReadTimeout);
-
-			Builder commonSettingsBuilder = MongoClientSettings
-				.builder(clientSettings)
-				.applyToServerSettings(s ->
-					// If timescaleMS is shorter than the default min heartbeat,
-					// then we need to reduce this setting to prevent the client
-					// from using a stale view of the server state for too long.
-					// If timescaleMS is longer, then the user has told us
-					// they don't mind longer delays and want the increased
-					// efficiency of fewer heartbeats.
-					// Either way, timescaleMS is the right value for this setting.
-					//
-					// Note that this doesn't set the heartbeat frequency itself.
-					// That is left at the default value, since it is only used
-					// to "notice" connectivity problems when the driver is quiescent,
-					// which is not time-critical and is not governed by timescaleMS:
-					// the actual behaviour of the bosk during a network partition
-					// is that its contents remain fixed, and it doesn't matter much
-					// whether that is achieved by formally disconnecting or simply
-					// by doing nothing.
-					s.minHeartbeatFrequency(driverSettings.timescaleMS(), MILLISECONDS))
-				;
-
-			// By default, we deal only with durable data that won't get rolled back.
-			// In some circumstances, we need the very latest possible data for correctness,
-			// so we override the ReadConcern in those cases.
-			commonSettingsBuilder
-				.readConcern(ReadConcern.MAJORITY)
-				.writeConcern(WriteConcern.MAJORITY);
-
-			// Both clients bound the phases of an operation the same way.
-			//
-			// Server selection needs a budget larger than minHeartbeatFrequency
-			// (see above): when it finds no server it waits that long before
-			// re-checking, so its timeout must exceed it by at least a round trip,
-			// or the re-check it triggers can never be observed. Two timescaleMS
-			// allows two re-checks. Connecting is a single round trip.
-			//
-			// These are kept below the query client's operation timeout
-			// (see queryTimeout above), so that no single phase can consume the
-			// whole budget and starve the command.
-			commonSettingsBuilder
-				.applyToClusterSettings(c ->
-					c.serverSelectionTimeout(2 * timescaleMS, MILLISECONDS))
-				.applyToSocketSettings(s ->
-					s.connectTimeout(timescaleMS, MILLISECONDS))
-				;
-
-			// The change-stream client can't use the driver's operation timeout,
-			// because that would abort an idle cursor; a socket read timeout is a
-			// per-client setting, and a bounded one lets the cursor notice a silent
-			// partition.
-			var changeStreamSettingsBuilder = MongoClientSettings.builder(commonSettingsBuilder.build())
-				.applyToSocketSettings(s -> s.readTimeout(changeStreamReadTimeout, MILLISECONDS))
-				;
+			ClientSettings clients = ClientSettings.derive(clientSettings, driverSettings);
 
 			var clientFactory = testProbes.clientFactory();
 
-			var changeStreamClient = clientFactory.function.apply(changeStreamSettingsBuilder.build());
+			var changeStreamClient = clientFactory.function.apply(clients.changeStream());
 			if (clientFactory.shouldClose) {
 				closeables.addFirst(changeStreamClient);
 			}
 
-			// Queries must not hang indefinitely, so they use the driver's
-			// operation timeout (see queryTimeout above), which is deliberately
-			// larger than the phase budgets above.
-			var querySettingsBuilder = MongoClientSettings.builder(commonSettingsBuilder.build())
-				.timeout(queryTimeout, MILLISECONDS)
-				;
-
-			this.queryClient = clientFactory.function.apply(querySettingsBuilder.build());
+			this.queryClient = clientFactory.function.apply(clients.query());
 			if (clientFactory.shouldClose) {
 				closeables.addFirst(this.queryClient);
 			}
