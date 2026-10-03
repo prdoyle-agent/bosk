@@ -85,6 +85,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	private final long flushTimeout;
 	private final long queryTimeout;
 	private final long reinitializationTimeout;
+	private final long changeStreamReadTimeout;
 
 	/**
 	 * {@link MongoClient#close()} throws if called more than once.
@@ -204,8 +205,18 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// that is about to succeed.
 			reinitializationTimeout = 10L * timescaleMS;
 
-			LOGGER.debug("Timeouts: timescale={}ms flushTimeout={}ms queryTimeout={}ms reinitializationTimeout={}ms",
-				timescaleMS, flushTimeout, queryTimeout, reinitializationTimeout);
+			// A healthy idle change stream still receives a response to each getMore,
+			// because the server's awaitData poll returns roughly once a second even
+			// when there are no events. A socket read timeout comfortably longer than
+			// that therefore never troubles a healthy cursor, but it turns a silent
+			// partition — on which the client would otherwise wait forever, since a
+			// read with no timeout never fails — into an ordinary read error.
+			// The floor keeps it longer than the server's poll interval even when
+			// timescaleMS is very small.
+			changeStreamReadTimeout = Math.max(timescaleMS, 5_000);
+
+			LOGGER.debug("Timeouts: timescale={}ms flushTimeout={}ms queryTimeout={}ms reinitializationTimeout={}ms changeStreamReadTimeout={}ms",
+				timescaleMS, flushTimeout, queryTimeout, reinitializationTimeout, changeStreamReadTimeout);
 
 			Builder commonSettingsBuilder = MongoClientSettings
 				.builder(clientSettings)
@@ -254,12 +265,12 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 					s.connectTimeout(timescaleMS, MILLISECONDS))
 				;
 
-			// The change-stream client can't use the driver's operation timeout:
-			// an idle change-stream cursor may legitimately wait a long time
-			// between events, so its socket read timeout must be 0, and that is
-			// a per-client setting.
+			// The change-stream client can't use the driver's operation timeout,
+			// because that would abort an idle cursor; a socket read timeout is a
+			// per-client setting, and a bounded one lets the cursor notice a silent
+			// partition (see changeStreamReadTimeout above).
 			var changeStreamSettingsBuilder = MongoClientSettings.builder(commonSettingsBuilder.build())
-				.applyToSocketSettings(s -> s.readTimeout(0, MILLISECONDS))
+				.applyToSocketSettings(s -> s.readTimeout(changeStreamReadTimeout, MILLISECONDS))
 				;
 
 			var clientFactory = testProbes.clientFactory();
