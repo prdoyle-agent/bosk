@@ -41,6 +41,7 @@ import works.bosk.exceptions.InvalidTypeException;
 import works.bosk.junit.InjectFields;
 import works.bosk.junit.InjectFrom;
 import works.bosk.junit.Injected;
+import works.bosk.junit.InjectedTest;
 import works.bosk.junit.InjectorMethod;
 import works.bosk.libtesting.BlockingGate;
 import works.bosk.logback.BoskLogFilter;
@@ -72,8 +73,6 @@ import static works.bosk.testing.BoskTestUtils.boskName;
 @ReplayLogsOnFailure
 public class ReconnectTest extends AbstractMongoDriverTest {
 	private static final String DISCONNECT_PROBE_ID = "disconnectProbe";
-
-	@Injected MongoService.FailureMode failureMode;
 
 	/**
 	 * We deliberately don't reference {@link MainDriver#MANIFEST_ID} here
@@ -114,9 +113,9 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		));
 	}
 
-	@Test
+	@InjectedTest
 	@DisruptsMongoProxy
-	void networkOutage_boskRecovers() throws InvalidTypeException, InterruptedException, IOException {
+	void networkOutage_boskRecovers(@Injected MongoService.FailureMode failureMode) throws InvalidTypeException, InterruptedException, IOException {
 		setLogging(ERROR, MainDriver.class, ChangeReceiver.class);
 
 		Bosk<TestEntity> bosk = new Bosk<>(
@@ -169,9 +168,9 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		}
 		assertEquals(expected, latecomerActual);
 	}
-	@Test
+	@InjectedTest
 	@DisruptsMongoProxy
-	void hookInterrupted_whenReceiverDisconnects() throws InvalidTypeException, InterruptedException, IOException {
+	void hookInterrupted_whenReceiverDisconnects(@Injected MongoService.FailureMode failureMode) throws InvalidTypeException, InterruptedException, IOException {
 		setLogging(ERROR, MainDriver.class, ChangeReceiver.class);
 
 		Bosk<TestEntity> bosk = new Bosk<>(
@@ -244,9 +243,9 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		}
 		assertEquals(expected, actual, "The bosk must recover and converge to the expected state");
 	}
-	@Test
+	@InjectedTest
 	@DisruptsMongoProxy
-	void hookRegisteredDuringNetworkOutage_works() throws InvalidTypeException, InterruptedException, IOException {
+	void hookRegisteredDuringNetworkOutage_works(@Injected MongoService.FailureMode failureMode) throws InvalidTypeException, InterruptedException, IOException {
 		setLogging(ERROR, MainDriver.class, ChangeReceiver.class);
 
 		Bosk<TestEntity> bosk = new Bosk<>(
@@ -305,9 +304,9 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		}
 		assertEquals(expected, actual);
 	}
-	@Test
+	@InjectedTest
 	@DisruptsMongoProxy
-	void downstreamInitialStateThrows_wrappedInIllegalArgumentException() {
+	void downstreamInitialStateThrows_wrappedInIllegalArgumentException(@Injected MongoService.FailureMode failureMode) {
 		setLogging(ERROR, MainDriver.class, ChangeReceiver.class);
 
 		// Force the downstream driver to be used for initial state
