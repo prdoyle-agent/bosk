@@ -13,36 +13,32 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
  * <p>
  * They are built together because they share a common core and all their
  * timeouts are derived from {@link MongoDriverSettings#timescaleMS()}.
+ *
+ * @param queryTimeoutMS the query client's operation timeout, exposed so
+ * {@link MainDriver}'s diagnostic summary can report the value the client
+ * actually uses
  */
 record ClientSettings(
 	MongoClientSettings query,
+	long queryTimeoutMS,
 	MongoClientSettings changeStream,
 	long changeStreamMaxAwaitTimeMS
 ) {
-	/**
-	 * The query client's operation timeout.
-	 * <p>
-	 * This uses the driver's "client-side operation timeout", which bounds each
-	 * database operation as a whole rather than each phase: server selection,
-	 * connection checkout, connecting, and reading the response all draw on
-	 * this single budget, and the driver derives each command's server-side
-	 * maxTimeMS from whatever remains.
-	 * <p>
-	 * It is deliberately the largest of the budgets, so that no single phase
-	 * can consume it and starve the command. Server selection gets half of it
-	 * (2 * timescaleMS, the same as the change-stream client) and connecting
-	 * gets a quarter, leaving the command at least the remaining quarter.
-	 * <p>
-	 * Exposed so {@link MainDriver}'s diagnostic summary can report the value
-	 * it actually uses, rather than duplicating the calculation.
-	 */
-	static long queryTimeoutMS(long timescaleMS) {
-		return 4L * timescaleMS;
-	}
-
 	static ClientSettings derive(MongoClientSettings base, MongoDriverSettings driverSettings) {
 		long timescaleMS = driverSettings.timescaleMS();
-		long queryTimeout = queryTimeoutMS(timescaleMS);
+
+		// The query client uses the driver's "client-side operation timeout",
+		// which bounds each database operation as a whole rather than each
+		// phase: server selection, connection checkout, connecting, and reading
+		// the response all draw on this single budget, and the driver derives
+		// each command's server-side maxTimeMS from whatever remains.
+		//
+		// It is deliberately the largest of the budgets, so that no single
+		// phase can consume it and starve the command. Server selection gets
+		// half of it (2 * timescaleMS, the same as the change-stream client)
+		// and connecting gets a quarter, leaving the command at least the
+		// remaining quarter.
+		long queryTimeout = 4L * timescaleMS;
 
 		// The change-stream client can't use the driver's operation timeout,
 		// because on a change stream an operation timeout is a CURSOR_LIFETIME
@@ -103,6 +99,6 @@ record ClientSettings(
 			.timeout(queryTimeout, MILLISECONDS)
 			.build();
 
-		return new ClientSettings(query, changeStream, changeStreamMaxAwaitTimeMS);
+		return new ClientSettings(query, queryTimeout, changeStream, changeStreamMaxAwaitTimeMS);
 	}
 }

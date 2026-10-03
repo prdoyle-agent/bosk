@@ -166,6 +166,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// The timescale on which the system notices outages.
 			// Everything below is derived from it.
 			timescaleMS = driverSettings.timescaleMS();
+			ClientSettings clients = ClientSettings.derive(clientSettings, driverSettings);
 
 			// A flush waits for the revision to be applied. Normally that's just
 			// one event delivery, so one operation's worth of time is ample;
@@ -175,9 +176,9 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// throwing a FlushFailureException.)
 			flushTimeout = 4L * timescaleMS;
 
-			// The query client's operation timeout, taken from ClientSettings so
-			// the diagnostic summary cannot drift from the client it describes.
-			queryTimeout = ClientSettings.queryTimeoutMS(timescaleMS);
+			// The query client's operation timeout, taken from the settings that
+			// build the client, so the diagnostic summary cannot drift from it.
+			queryTimeout = clients.queryTimeoutMS();
 
 			// How long an operation waits for the change stream to recover and
 			// publish a new FormatDriver. This is the sum of the steps of one
@@ -194,8 +195,6 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 
 			LOGGER.debug("Timeouts: timescale={}ms flushTimeout={}ms queryTimeout={}ms reinitializationTimeout={}ms",
 				timescaleMS, flushTimeout, queryTimeout, reinitializationTimeout);
-
-			ClientSettings clients = ClientSettings.derive(clientSettings, driverSettings);
 
 			var clientFactory = testProbes.clientFactory();
 
