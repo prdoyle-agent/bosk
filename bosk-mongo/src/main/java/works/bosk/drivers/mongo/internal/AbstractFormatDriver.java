@@ -256,7 +256,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			exception.initCause(e);
 			throw exception;
 		} catch (MongoException e) {
-			throw new FlushFailureException("Failed to read the revision number", e);
+			throw new RevisionReadException("Failed to read the revision number", e);
 		}
 	}
 
