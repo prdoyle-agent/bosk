@@ -11,6 +11,7 @@ import com.mongodb.connection.ServerDescription;
 import java.io.Closeable;
 import java.io.IOException;
 import java.lang.reflect.Type;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -882,10 +883,9 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// the correct course of action.
 
 			if (formatDriver instanceof DisconnectedDriver<R>) {
-				LOGGER.debug("Waiting for new FormatDriver for {} ms", reinitializationTimeout);
-				boolean success = formatDriverChanged.await(reinitializationTimeout, MILLISECONDS);
-				if (!success) {
-					LOGGER.warn("Timed out waiting for MongoDB to recover; will retry anyway, but the operation may fail");
+				LOGGER.debug("Waiting for MongoDB to reconnect for {} ms", reinitializationTimeout);
+				if (!awaitReconnect(Duration.ofMillis(reinitializationTimeout))) {
+					LOGGER.warn("Timed out waiting for MongoDB to reconnect; will retry anyway, but the operation may fail");
 					logTimeoutDiagnostics(description, null);
 				}
 			} else {
@@ -913,6 +913,26 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		}
 		LOGGER.debug("Retrying " + description + " w/" + this.formatDriver.getClass().getSimpleName(), args);
 		operation.run();
+	}
+
+	/**
+	 * Waits until the driver is no longer disconnected, or the timeout elapses.
+	 * <p>
+	 * A {@link Condition} can wake spuriously, so the state predicate is the
+	 * source of truth: a wakeup only ends the wait if the driver has actually
+	 * reconnected.
+	 *
+	 * @return true if the driver is connected on return; false if the timeout elapsed first
+	 */
+	private boolean awaitReconnect(Duration timeout) throws InterruptedException {
+		long remainingNanos = timeout.toNanos();
+		while (formatDriver instanceof DisconnectedDriver<R>) {
+			if (remainingNanos <= 0) {
+				return false;
+			}
+			remainingNanos = formatDriverChanged.awaitNanos(remainingNanos);
+		}
+		return true;
 	}
 
 	/**
