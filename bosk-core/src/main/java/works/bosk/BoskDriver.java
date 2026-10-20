@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.Optional;
 import works.bosk.Bosk.ReadSession;
 import works.bosk.drivers.ForwardingDriver;
+import works.bosk.exceptions.FlushBackoffException;
 import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.InvalidTypeException;
 
@@ -145,6 +146,11 @@ public interface BoskDriver {
 	 *
 	 * <p>
 	 * This usually should not throw runtime exceptions: those can be wrapped as {@link FlushFailureException}.
+	 *
+	 * <p>
+	 * When the failure is one where waiting may help, throw {@link FlushBackoffException}
+	 * (or a driver-specific subtype) with a {@link FlushBackoffException#retryAfter() retryAfter}
+	 * hint, so callers can avoid retrying immediately.
 	 *
 	 * <p>
 	 * (We say "usually" above because the stackable driver architecture allows all kinds of

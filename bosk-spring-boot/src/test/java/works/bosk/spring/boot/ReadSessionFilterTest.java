@@ -18,7 +18,7 @@ import works.bosk.Bosk;
 import works.bosk.BoskConfig;
 import works.bosk.StateTreeNode;
 import works.bosk.drivers.ForwardingDriver;
-import works.bosk.exceptions.DisconnectedFlushException;
+import works.bosk.exceptions.FlushBackoffException;
 import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.NoReadSessionException;
 import works.bosk.testing.drivers.ReportingDriver;
@@ -76,8 +76,8 @@ class ReadSessionFilterTest {
 	}
 
 	@Test
-	void noCache_flushFailsWithDisconnectedFlushException_returns503() throws ServletException, IOException {
-		useFailingFlush(new DisconnectedFlushException("Disconnected", RETRY_AFTER_HINT));
+	void noCache_flushFailsWithFlushBackoffException_returns503() throws ServletException, IOException {
+		useFailingFlush(new FlushBackoffException("Backoff", RETRY_AFTER_HINT));
 		req.addHeader(CACHE_CONTROL, "no-cache");
 		filter.doFilter(req, res, new ReportingFilterChain());
 		assertEquals(503, res.getStatus());
@@ -92,7 +92,7 @@ class ReadSessionFilterTest {
 
 	@Test
 	void noCache_flushFailsWithSubsecondHint_roundsUpToOneSecond() throws ServletException, IOException {
-		useFailingFlush(new DisconnectedFlushException("Disconnected", SUB_SECOND_HINT));
+		useFailingFlush(new FlushBackoffException("Backoff", SUB_SECOND_HINT));
 		req.addHeader(CACHE_CONTROL, "no-cache");
 		filter.doFilter(req, res, new ReportingFilterChain());
 		assertEquals("1", res.getHeader(RETRY_AFTER));

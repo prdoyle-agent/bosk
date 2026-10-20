@@ -17,7 +17,7 @@ import works.bosk.Bosk;
 import works.bosk.BoskConfig;
 import works.bosk.StateTreeNode;
 import works.bosk.drivers.ForwardingDriver;
-import works.bosk.exceptions.DisconnectedFlushException;
+import works.bosk.drivers.mongo.exceptions.DisconnectedFlushException;
 import works.bosk.jackson.JacksonSerializer;
 
 import static org.springframework.http.HttpHeaders.CACHE_CONTROL;

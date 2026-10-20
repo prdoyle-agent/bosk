@@ -43,9 +43,9 @@ import works.bosk.drivers.mongo.MongoDriverSettings.InitialDatabaseUnavailableMo
 import works.bosk.drivers.mongo.MongoDriverSettings.SequoiaFormat;
 import works.bosk.drivers.mongo.PandoFormat;
 import works.bosk.drivers.mongo.exceptions.DisconnectedException;
+import works.bosk.drivers.mongo.exceptions.DisconnectedFlushException;
 import works.bosk.drivers.mongo.exceptions.InitialStateFailureException;
 import works.bosk.drivers.mongo.status.MongoStatus;
-import works.bosk.exceptions.DisconnectedFlushException;
 import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.InvalidTypeException;
 import works.bosk.logging.MappedDiagnosticContext.MDCScope;
@@ -470,16 +470,32 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			this.<InterruptedException, IOException>doRetryableDriverOperation(() -> {
 				formatDriver.flush();
 			}, "flush");
-		} catch (ImmediateReconnectException e) {
+		} catch (InterruptedException e) {
+			throw e;
+		} catch (IOException e) {
+			throw classifyFlushFailure(e, reinitializationTimeout);
+		} catch (RuntimeException e) {
+			throw classifyFlushFailure(e, reinitializationTimeout);
+		}
+	}
+
+	static IOException classifyFlushFailure(IOException e, Duration retryAfter) {
+		if (e instanceof FlushTimeoutException) {
+			return new DisconnectedFlushException(e, retryAfter);
+		} else {
+			return e;
+		}
+	}
+
+	static IOException classifyFlushFailure(RuntimeException e, Duration retryAfter) {
+		if (e instanceof ImmediateReconnectException) {
 			// Immediate-reconnect conditions aren't backoff conditions. If this escaped
 			// the receiver, it's a persistent revision/format problem.
-			throw new FlushFailureException(e);
-		} catch (DisconnectedException | FlushTimeoutException | RevisionReadException e) {
-			throw new DisconnectedFlushException(e, reinitializationTimeout);
-		} catch (FlushFailureException e) {
-			throw e;
-		} catch (RuntimeException e) {
-			throw new FlushFailureException(e);
+			return new FlushFailureException(e);
+		} else if (e instanceof DisconnectedException) {
+			return new DisconnectedFlushException(e, retryAfter);
+		} else {
+			return new FlushFailureException(e);
 		}
 	}
 
