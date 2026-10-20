@@ -4,6 +4,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,11 +17,19 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import works.bosk.Bosk;
 import works.bosk.BoskConfig;
 import works.bosk.StateTreeNode;
+import works.bosk.drivers.ForwardingDriver;
+import works.bosk.exceptions.DisconnectedFlushException;
+import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.NoReadSessionException;
 import works.bosk.testing.drivers.ReportingDriver;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.http.HttpHeaders.CACHE_CONTROL;
+import static org.springframework.http.HttpHeaders.RETRY_AFTER;
+import static org.springframework.http.MediaType.APPLICATION_JSON_VALUE;
 
 class ReadSessionFilterTest {
 	Bosk<State> bosk;
@@ -58,6 +67,48 @@ class ReadSessionFilterTest {
 		req.addHeader("Cache-Control", "no-cache");
 		filter.doFilter(req, res, new ReportingFilterChain());
 		assertEquals(List.of("FlushOperation", "filter chain"), events);
+		assertNull(res.getHeader(RETRY_AFTER), "A successful flush must not include Retry-After");
+	}
+
+	@Test
+	void noCache_flushFailsWithDisconnectedFlushException_returns503() throws ServletException, IOException {
+		useFailingFlush(new DisconnectedFlushException("Disconnected", Duration.ofSeconds(42)));
+		req.addHeader(CACHE_CONTROL, "no-cache");
+		filter.doFilter(req, res, new ReportingFilterChain());
+		assertEquals(503, res.getStatus());
+		assertEquals("42", res.getHeader(RETRY_AFTER));
+		assertTrue(res.getContentType().startsWith(APPLICATION_JSON_VALUE),
+			"The 503 response should have a JSON content type");
+		assertEquals("{\"error\":\"bosk_flush_failed\","
+			+ "\"message\":\"The server could not confirm that the state is up to date.\","
+			+ "\"retryAfterSeconds\":42}", res.getContentAsString());
+		assertTrue(events.isEmpty(), "The filter chain must not be called after a flush failure");
+	}
+
+	@Test
+	void noCache_flushFailsWithSubsecondHint_roundsUpToOneSecond() throws ServletException, IOException {
+		useFailingFlush(new DisconnectedFlushException("Disconnected", Duration.ofMillis(200)));
+		req.addHeader(CACHE_CONTROL, "no-cache");
+		filter.doFilter(req, res, new ReportingFilterChain());
+		assertEquals("1", res.getHeader(RETRY_AFTER));
+		assertTrue(res.getContentAsString().contains("\"retryAfterSeconds\":1"),
+			"The body should match the rounded-up Retry-After value");
+	}
+
+	@Test
+	void noCache_flushFailsWithOtherFlushFailure_propagates() {
+		useFailingFlush(new FlushFailureException("Some other flush failure"));
+		req.addHeader(CACHE_CONTROL, "no-cache");
+		assertThrows(FlushFailureException.class, () -> filter.doFilter(req, res, new ReportingFilterChain()));
+		assertTrue(events.isEmpty(), "The filter chain must not be called after a flush failure");
+	}
+
+	@Test
+	void noCache_flushFailsWithPlainIOException_propagates() {
+		useFailingFlush(new IOException("Some other I/O failure"));
+		req.addHeader(CACHE_CONTROL, "no-cache");
+		assertThrows(IOException.class, () -> filter.doFilter(req, res, new ReportingFilterChain()));
+		assertTrue(events.isEmpty(), "The filter chain must not be called after a flush failure");
 	}
 
 	@Test
@@ -91,6 +142,23 @@ class ReadSessionFilterTest {
 		filter.doFilter(req, res, (_, _) -> {
 			assertThrows(NoReadSessionException.class, bosk.rootReference()::value);
 		});
+	}
+
+	private void useFailingFlush(IOException failure) {
+		bosk = new Bosk<>(
+			ReadSessionFilterTest.class.getSimpleName(),
+			State.class,
+			_ -> new State(),
+			BoskConfig.<State>builder()
+				.driverFactory((_, downstream) -> new ForwardingDriver(downstream) {
+					@Override
+					public void flush() throws IOException {
+						throw failure;
+					}
+				})
+				.build()
+		);
+		filter = new ReadSessionFilter(bosk);
 	}
 
 	private class ReportingFilterChain extends MockFilterChain {

@@ -109,3 +109,23 @@ a guarantee the endpoint cannot make. A mismatch remains a `202` no-op.
 `MaintenanceEndpoints` memoizes whether each node type has a suitable `revision` field.
 `Reference.then` throws when the field is absent, and that absence is normal for many node types,
 so the endpoint asks once per type with `Reference.thenIfValid` and reuses the answer.
+
+### Flush failures and fresh reads
+
+`ReadSessionFilter` calls `BoskDriver.flush()` for requests with `Cache-Control: no-cache`.
+`DisconnectedFlushException` means the driver was disconnected, or became disconnected while
+flushing, and carries a `Duration retryAfter` hint. The filter maps that to `503` with
+`Retry-After` and a stable JSON body, and does not call the rest of the chain. Other
+`IOException`s are left alone.
+
+`MainDriver.flush()` only translates the database-health failures that make client backoff
+appropriate: a plain `DisconnectedException`, a `FlushTimeoutException` (the revision did not
+arrive in time), or a `RevisionReadException` (the driver could not read the revision).
+Revision and format problems (`RevisionDisruptedException`, `EpochMismatchException`,
+`RevisionFieldDisruptedException`) stay ordinary `FlushFailureException`s (500), as does
+`ImmediateReconnectException`: they require an immediate internal reconnect or a data fix, not
+a client backoff.
+
+The `Retry-After` value is `reinitializationTimeout` (`10 × timescaleMS`, 100 s by default),
+because that is the driver's own worst-case wait for the change stream to recover and publish a
+new `FormatDriver`. The filter rounds it up to whole seconds, with a minimum of 1.
