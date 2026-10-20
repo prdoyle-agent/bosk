@@ -32,6 +32,11 @@ import static org.springframework.http.HttpHeaders.RETRY_AFTER;
 import static org.springframework.http.MediaType.APPLICATION_JSON_VALUE;
 
 class ReadSessionFilterTest {
+	// Arbitrary, and distinct from the 100 s default, so the test proves the
+	// filter uses the exception's hint.
+	private static final Duration RETRY_AFTER_HINT = Duration.ofSeconds(42);
+	private static final Duration SUB_SECOND_HINT = Duration.ofMillis(200);
+
 	Bosk<State> bosk;
 	ReadSessionFilter filter;
 	List<String> events;
@@ -72,22 +77,22 @@ class ReadSessionFilterTest {
 
 	@Test
 	void noCache_flushFailsWithDisconnectedFlushException_returns503() throws ServletException, IOException {
-		useFailingFlush(new DisconnectedFlushException("Disconnected", Duration.ofSeconds(42)));
+		useFailingFlush(new DisconnectedFlushException("Disconnected", RETRY_AFTER_HINT));
 		req.addHeader(CACHE_CONTROL, "no-cache");
 		filter.doFilter(req, res, new ReportingFilterChain());
 		assertEquals(503, res.getStatus());
-		assertEquals("42", res.getHeader(RETRY_AFTER));
+		assertEquals(Long.toString(RETRY_AFTER_HINT.toSeconds()), res.getHeader(RETRY_AFTER));
 		assertTrue(res.getContentType().startsWith(APPLICATION_JSON_VALUE),
 			"The 503 response should have a JSON content type");
 		assertEquals("{\"error\":\"bosk_flush_failed\","
 			+ "\"message\":\"The server could not confirm that the state is up to date.\","
-			+ "\"retryAfterSeconds\":42}", res.getContentAsString());
+			+ "\"retryAfterSeconds\":" + RETRY_AFTER_HINT.toSeconds() + "}", res.getContentAsString());
 		assertTrue(events.isEmpty(), "The filter chain must not be called after a flush failure");
 	}
 
 	@Test
 	void noCache_flushFailsWithSubsecondHint_roundsUpToOneSecond() throws ServletException, IOException {
-		useFailingFlush(new DisconnectedFlushException("Disconnected", Duration.ofMillis(200)));
+		useFailingFlush(new DisconnectedFlushException("Disconnected", SUB_SECOND_HINT));
 		req.addHeader(CACHE_CONTROL, "no-cache");
 		filter.doFilter(req, res, new ReportingFilterChain());
 		assertEquals("1", res.getHeader(RETRY_AFTER));

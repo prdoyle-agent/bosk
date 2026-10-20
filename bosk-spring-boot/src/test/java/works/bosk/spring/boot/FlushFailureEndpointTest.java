@@ -38,6 +38,10 @@ import static works.bosk.testing.BoskTestUtils.boskName;
 	})
 @AutoConfigureMockMvc
 class FlushFailureEndpointTest {
+	// Arbitrary, and distinct from the 100 s default, so the test proves the
+	// filter uses the exception's hint.
+	private static final Duration RETRY_AFTER_HINT = Duration.ofSeconds(42);
+
 	@Autowired
 	MockMvc mockMvc;
 
@@ -56,7 +60,7 @@ class FlushFailureEndpointTest {
 					.driverFactory((_, downstream) -> new ForwardingDriver(downstream) {
 						@Override
 						public void flush() throws IOException {
-							throw new DisconnectedFlushException("Disconnected", Duration.ofSeconds(42));
+							throw new DisconnectedFlushException("Disconnected", RETRY_AFTER_HINT);
 						}
 					})
 					.build()
@@ -82,10 +86,10 @@ class FlushFailureEndpointTest {
 				.header(CACHE_CONTROL, "no-cache")
 				.with(user("tester")))
 			.andExpect(status().isServiceUnavailable())
-			.andExpect(header().string(RETRY_AFTER, "42"))
+			.andExpect(header().string(RETRY_AFTER, Long.toString(RETRY_AFTER_HINT.toSeconds())))
 			.andExpect(content().contentTypeCompatibleWith(APPLICATION_JSON))
 			.andExpect(content().json("""
-				{"error":"bosk_flush_failed","message":"The server could not confirm that the state is up to date.","retryAfterSeconds":42}
-				"""));
+				{"error":"bosk_flush_failed","message":"The server could not confirm that the state is up to date.","retryAfterSeconds":%d}
+				""".formatted(RETRY_AFTER_HINT.toSeconds())));
 	}
 }
