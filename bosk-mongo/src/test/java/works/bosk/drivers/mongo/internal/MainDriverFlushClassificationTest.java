@@ -4,9 +4,8 @@ import java.io.IOException;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import works.bosk.drivers.mongo.exceptions.DisconnectedException;
-import works.bosk.drivers.mongo.exceptions.DisconnectedFlushException;
-import works.bosk.exceptions.FlushBackoffException;
 import works.bosk.exceptions.FlushFailureException;
+import works.bosk.exceptions.RetryableFlushException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -17,16 +16,16 @@ class MainDriverFlushClassificationTest {
 	private static final Duration RETRY_AFTER = Duration.ofSeconds(42);
 
 	@Test
-	void flushTimeout_becomesDisconnectedFlush() {
+	void flushTimeout_becomesRetryableFlush() {
 		FlushTimeoutException e = new FlushTimeoutException("Timed out");
-		DisconnectedFlushException result = assertInstanceOf(DisconnectedFlushException.class,
+		RetryableFlushException result = assertInstanceOf(RetryableFlushException.class,
 			MainDriver.classifyFlushFailure(e, RETRY_AFTER));
 		assertEquals(RETRY_AFTER, result.retryAfter());
 	}
 
 	@Test
-	void revisionRead_staysFlushFailure() {
-		RevisionReadException e = new RevisionReadException("Read failed");
+	void plainFlushFailure_staysFlushFailure() {
+		FlushFailureException e = new FlushFailureException("Read failed");
 		assertSame(e, MainDriver.classifyFlushFailure(e, RETRY_AFTER));
 	}
 
@@ -37,14 +36,8 @@ class MainDriverFlushClassificationTest {
 	}
 
 	@Test
-	void disconnectedFlush_staysDisconnectedFlush() {
-		DisconnectedFlushException e = new DisconnectedFlushException("Disconnected", RETRY_AFTER);
-		assertSame(e, MainDriver.classifyFlushFailure(e, RETRY_AFTER));
-	}
-
-	@Test
-	void flushBackoff_staysFlushBackoff() {
-		FlushBackoffException e = new FlushBackoffException("Backoff", RETRY_AFTER);
+	void retryableFlush_staysRetryableFlush() {
+		RetryableFlushException e = new RetryableFlushException("Retry later", RETRY_AFTER);
 		assertSame(e, MainDriver.classifyFlushFailure(e, RETRY_AFTER));
 	}
 
@@ -55,9 +48,9 @@ class MainDriverFlushClassificationTest {
 	}
 
 	@Test
-	void disconnectedException_becomesDisconnectedFlush() {
+	void disconnectedException_becomesRetryableFlush() {
 		DisconnectedException e = new DisconnectedException("Disconnected");
-		DisconnectedFlushException result = assertInstanceOf(DisconnectedFlushException.class,
+		RetryableFlushException result = assertInstanceOf(RetryableFlushException.class,
 			MainDriver.classifyFlushFailure(e, RETRY_AFTER));
 		assertEquals(RETRY_AFTER, result.retryAfter());
 	}
@@ -67,8 +60,8 @@ class MainDriverFlushClassificationTest {
 		ImmediateReconnectException e = new ImmediateReconnectException(new RevisionFieldDisruptedException("Disrupted"));
 		FlushFailureException result = assertInstanceOf(FlushFailureException.class,
 			MainDriver.classifyFlushFailure(e, RETRY_AFTER));
-		assertFalse(result instanceof DisconnectedFlushException,
-			"An immediate-reconnect condition must not become a backoff exception");
+		assertFalse(result instanceof RetryableFlushException,
+			"An immediate-reconnect condition must not become a retryable flush");
 	}
 
 	@Test
@@ -76,7 +69,7 @@ class MainDriverFlushClassificationTest {
 		IllegalStateException e = new IllegalStateException("Bug");
 		FlushFailureException result = assertInstanceOf(FlushFailureException.class,
 			MainDriver.classifyFlushFailure(e, RETRY_AFTER));
-		assertFalse(result instanceof DisconnectedFlushException,
-			"A programming error must not become a backoff exception");
+		assertFalse(result instanceof RetryableFlushException,
+			"A programming error must not become a retryable flush");
 	}
 }

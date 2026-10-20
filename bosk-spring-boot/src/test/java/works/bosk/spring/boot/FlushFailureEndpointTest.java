@@ -17,7 +17,7 @@ import works.bosk.Bosk;
 import works.bosk.BoskConfig;
 import works.bosk.StateTreeNode;
 import works.bosk.drivers.ForwardingDriver;
-import works.bosk.drivers.mongo.exceptions.DisconnectedFlushException;
+import works.bosk.exceptions.RetryableFlushException;
 import works.bosk.jackson.JacksonSerializer;
 
 import static org.springframework.http.HttpHeaders.CACHE_CONTROL;
@@ -60,7 +60,7 @@ class FlushFailureEndpointTest {
 					.driverFactory((_, downstream) -> new ForwardingDriver(downstream) {
 						@Override
 						public void flush() throws IOException {
-							throw new DisconnectedFlushException("Disconnected", RETRY_AFTER_HINT);
+							throw new RetryableFlushException("Disconnected", RETRY_AFTER_HINT);
 						}
 					})
 					.build()

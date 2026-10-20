@@ -35,10 +35,10 @@ import works.bosk.drivers.mongo.MongoDriver;
 import works.bosk.drivers.mongo.MongoDriverSettings;
 import works.bosk.drivers.mongo.PandoFormat;
 import works.bosk.drivers.mongo.exceptions.DisconnectedException;
-import works.bosk.drivers.mongo.exceptions.DisconnectedFlushException;
 import works.bosk.drivers.mongo.internal.TestParameters.ParameterSet;
 import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.InvalidTypeException;
+import works.bosk.exceptions.RetryableFlushException;
 import works.bosk.junit.InjectFields;
 import works.bosk.junit.InjectFrom;
 import works.bosk.junit.Injected;
@@ -273,7 +273,7 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		mongoService.disruptConnection(failureMode);
 		tearDownActions.add(()->mongoService.restoreConnection(failureMode));
 
-		DisconnectedFlushException failure = assertThrows(DisconnectedFlushException.class, driver::flush);
+		RetryableFlushException failure = assertThrows(RetryableFlushException.class, driver::flush);
 		assertEquals(Duration.ofMillis(10L * SHORT_TIMESCALE), failure.retryAfter(),
 			"The flush failure should advertise the driver's recovery budget");
 

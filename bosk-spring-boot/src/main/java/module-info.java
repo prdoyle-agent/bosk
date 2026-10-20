@@ -21,7 +21,7 @@ import works.bosk.spring.boot.ReadSessionFilter;
  *     <p>
  *     A request with {@code Cache-Control: no-cache} asks for a fresh read: the filter calls
  *     {@link works.bosk.BoskDriver#flush()} before opening the read session. If the flush fails with a
- *     {@link works.bosk.exceptions.FlushBackoffException FlushBackoffException} because the driver cannot
+ *     {@link works.bosk.exceptions.RetryableFlushException RetryableFlushException} because the driver cannot
  *     currently confirm the state, the filter responds with {@code 503 Service Unavailable},
  *     a {@code Retry-After} header in seconds, and a JSON body containing
  *     {@code "error": "bosk_flush_failed"} and the advertised delay. The request does not reach the

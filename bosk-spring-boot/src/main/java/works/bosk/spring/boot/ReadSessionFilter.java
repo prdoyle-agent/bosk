@@ -15,8 +15,8 @@ import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.filter.OncePerRequestFilter;
 import works.bosk.Bosk;
-import works.bosk.exceptions.FlushBackoffException;
 import works.bosk.exceptions.NoReadSessionException;
+import works.bosk.exceptions.RetryableFlushException;
 
 import static org.springframework.http.HttpHeaders.CACHE_CONTROL;
 import static org.springframework.http.HttpHeaders.RETRY_AFTER;
@@ -41,7 +41,7 @@ public class ReadSessionFilter extends OncePerRequestFilter {
 				// not just the flush operation.
 				Thread.currentThread().interrupt();
 				throw new ServletException(e);
-			} catch (FlushBackoffException e) {
+			} catch (RetryableFlushException e) {
 				writeFlushFailure(response, e);
 				return;
 			}
@@ -66,7 +66,7 @@ public class ReadSessionFilter extends OncePerRequestFilter {
 		};
 	}
 
-	private static void writeFlushFailure(HttpServletResponse response, FlushBackoffException e) throws IOException {
+	private static void writeFlushFailure(HttpServletResponse response, RetryableFlushException e) throws IOException {
 		long retryAfterSeconds = retryAfterSeconds(e.retryAfter());
 		response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
 		response.setHeader(RETRY_AFTER, Long.toString(retryAfterSeconds));

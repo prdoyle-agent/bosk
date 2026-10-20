@@ -7,7 +7,7 @@ import works.bosk.exceptions.FlushFailureException;
  * <p>
  * The driver treats this as a database-health event: it disconnects, waits for the
  * change stream to recover, and retries the flush. This type lets {@link MainDriver}
- * recognize the condition as a candidate for {@code DisconnectedFlushException}.
+ * recognize the condition as a candidate for {@link works.bosk.exceptions.RetryableFlushException}.
  */
 class FlushTimeoutException extends FlushFailureException {
 	public FlushTimeoutException(String message) {

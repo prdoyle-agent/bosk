@@ -23,8 +23,8 @@ import works.bosk.BoskDriver;
  *
  * <p>
  * If the driver knows the condition may clear on its own, it should throw
- * {@link FlushBackoffException} (or a driver-specific subtype) instead, which carries
- * a {@linkplain FlushBackoffException#retryAfter() retry hint}.
+ * {@link RetryableFlushException} instead, which carries
+ * a {@linkplain RetryableFlushException#retryAfter() retry hint}.
  */
 public class FlushFailureException extends IOException {
 	public FlushFailureException(String message) { super(message); }

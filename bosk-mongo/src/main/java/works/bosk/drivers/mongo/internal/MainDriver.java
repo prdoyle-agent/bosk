@@ -43,11 +43,11 @@ import works.bosk.drivers.mongo.MongoDriverSettings.InitialDatabaseUnavailableMo
 import works.bosk.drivers.mongo.MongoDriverSettings.SequoiaFormat;
 import works.bosk.drivers.mongo.PandoFormat;
 import works.bosk.drivers.mongo.exceptions.DisconnectedException;
-import works.bosk.drivers.mongo.exceptions.DisconnectedFlushException;
 import works.bosk.drivers.mongo.exceptions.InitialStateFailureException;
 import works.bosk.drivers.mongo.status.MongoStatus;
 import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.InvalidTypeException;
+import works.bosk.exceptions.RetryableFlushException;
 import works.bosk.logging.MappedDiagnosticContext.MDCScope;
 
 import static com.mongodb.MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL;
@@ -481,7 +481,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 
 	static IOException classifyFlushFailure(IOException e, Duration retryAfter) {
 		if (e instanceof FlushTimeoutException) {
-			return new DisconnectedFlushException(e, retryAfter);
+			return new RetryableFlushException(e, retryAfter);
 		} else {
 			return e;
 		}
@@ -489,11 +489,11 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 
 	static IOException classifyFlushFailure(RuntimeException e, Duration retryAfter) {
 		if (e instanceof ImmediateReconnectException) {
-			// Immediate-reconnect conditions aren't backoff conditions. If this escaped
-			// the receiver, it's a persistent revision/format problem.
+			// Immediate-reconnect conditions aren't retryable-later conditions. If this
+			// escaped the receiver, it's a persistent revision/format problem.
 			return new FlushFailureException(e);
 		} else if (e instanceof DisconnectedException) {
-			return new DisconnectedFlushException(e, retryAfter);
+			return new RetryableFlushException(e, retryAfter);
 		} else {
 			return new FlushFailureException(e);
 		}
