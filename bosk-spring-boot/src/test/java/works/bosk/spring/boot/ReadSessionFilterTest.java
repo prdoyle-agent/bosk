@@ -36,6 +36,7 @@ class ReadSessionFilterTest {
 	// filter uses the exception's hint.
 	private static final Duration RETRY_AFTER_HINT = Duration.ofSeconds(42);
 	private static final Duration SUB_SECOND_HINT = Duration.ofMillis(200);
+	private static final Duration FRACTIONAL_SECOND_HINT = Duration.ofMillis(1500);
 
 	Bosk<State> bosk;
 	ReadSessionFilter filter;
@@ -91,12 +92,22 @@ class ReadSessionFilterTest {
 	}
 
 	@Test
-	void noCache_flushFailsWithSubsecondHint_roundsUpToOneSecond() throws ServletException, IOException {
+	void noCache_flushFailsWithSubsecondHint_usesMinimumOfOneSecond() throws ServletException, IOException {
 		useFailingFlush(new RetryableFlushException("Retry later", SUB_SECOND_HINT));
 		req.addHeader(CACHE_CONTROL, "no-cache");
 		filter.doFilter(req, res, new ReportingFilterChain());
 		assertEquals("1", res.getHeader(RETRY_AFTER));
 		assertTrue(res.getContentAsString().contains("\"retryAfterSeconds\":1"),
+			"The body should use the one-second minimum");
+	}
+
+	@Test
+	void noCache_flushFailsWithFractionalSecondHint_roundsUpToNextSecond() throws ServletException, IOException {
+		useFailingFlush(new RetryableFlushException("Retry later", FRACTIONAL_SECOND_HINT));
+		req.addHeader(CACHE_CONTROL, "no-cache");
+		filter.doFilter(req, res, new ReportingFilterChain());
+		assertEquals("2", res.getHeader(RETRY_AFTER));
+		assertTrue(res.getContentAsString().contains("\"retryAfterSeconds\":2"),
 			"The body should match the rounded-up Retry-After value");
 	}
 
