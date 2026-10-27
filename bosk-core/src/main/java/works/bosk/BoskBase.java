@@ -56,6 +56,11 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 	final RootRef rootRef;
 	final ThreadLocal<R> rootSnapshot = new ThreadLocal<>();
 	final HookRegistrar hookRegistrar;
+	/**
+	 * Registered hooks in registration order. Registrations are appended under the
+	 * driver monitor, and nothing removes one, so a position is a stable index: a
+	 * queued trigger's hook range keeps referring to the same hooks.
+	 */
 	final CopyOnWriteArrayList<Bosk<R>.HookRegistration<?>> hooks = new CopyOnWriteArrayList<>();
 	final PathCompiler pathCompiler;
 
@@ -264,20 +269,20 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 			final Bosk<R>.HookRegistration<S> registration;
 			final Reference<S> changedRef;
 			final R rootForHook;
-			final MapValue<String> attributes;
+			final MapValue<String> diagnosticAttributes;
 
-			HookExecution(Bosk<R>.HookRegistration<S> registration, Reference<S> changedRef, R rootForHook, MapValue<String> attributes) {
+			HookExecution(Bosk<R>.HookRegistration<S> registration, Reference<S> changedRef, R rootForHook, MapValue<String> diagnosticAttributes) {
 				this.registration = registration;
 				this.changedRef = changedRef;
 				this.rootForHook = rootForHook;
-				this.attributes = attributes;
+				this.diagnosticAttributes = diagnosticAttributes;
 			}
 
 			void run() {
 				// We use two nested try statements here so that the "finally" clause runs within the diagnostic scope
 				try (
 					var _ = setupMDC(name, instanceID);
-					var _ = context.withOnly(attributes)
+					var _ = context.withOnly(diagnosticAttributes)
 				) {
 					try (var _ = newReadSession(rootForHook)) {
 						HOOK_LOGGER.debug("Hook: RUN {}({})", registration.name(), changedRef);
@@ -421,7 +426,7 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		 * Queue a trigger that runs the newly registered hook on every existing object
 		 * that matches its scope. The caller must hold this driver's monitor.
 		 */
-		void triggerEverywhereLocked(int hookIndex) {
+		void triggerEverywhere(int hookIndex) {
 			assert holdsLock(this);
 			hookQueue.addLast(new PendingHookTrigger(null, currentState, rootRef, context.getAttributes(), hookIndex, hookIndex + 1));
 		}
@@ -497,6 +502,7 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		}
 
 		private <T> void queueHooks(Reference<T> target, @Nullable R priorRoot) {
+			assert holdsLock(this);
 			R rootForHook = currentRoot();
 			int hookCount = hooks.size();
 			boolean anyMatch = false;
@@ -712,7 +718,7 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		synchronized (localDriver) {
 			int hookIndex = hooks.size();
 			hooks.add(reg);
-			localDriver.triggerEverywhereLocked(hookIndex);
+			localDriver.triggerEverywhere(hookIndex);
 		}
 		localDriver.drainQueueIfAllowed();
 	}
