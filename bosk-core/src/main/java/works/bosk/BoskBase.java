@@ -6,10 +6,9 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedDeque;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
@@ -56,7 +55,7 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 	final RootRef rootRef;
 	final ThreadLocal<R> rootSnapshot = new ThreadLocal<>();
 	final HookRegistrar hookRegistrar;
-	final Queue<Bosk<R>.HookRegistration<?>> hooks = new ConcurrentLinkedQueue<>();
+	final CopyOnWriteArrayList<Bosk<R>.HookRegistration<?>> hooks = new CopyOnWriteArrayList<>();
 	final PathCompiler pathCompiler;
 
 	final Thread.Builder hookThreadBuilder = Thread
@@ -389,13 +388,12 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		}
 
 		/**
-		 * Run the given hook on every existing object that matches its scope.
+		 * Queue the initial notifications for a newly registered hook. The caller
+		 * must hold this driver's monitor.
 		 */
-		void triggerEverywhere(Bosk<R>.HookRegistration<?> reg) {
-			synchronized (this) {
-				triggerQueueingOfHooks(rootRef, null, currentState, reg);
-			}
-			drainQueueIfAllowed();
+		void triggerEverywhereLocked(Bosk<R>.HookRegistration<?> reg) {
+			assert holdsLock(this);
+			triggerQueueingOfHooks(rootRef, null, currentState, reg);
 		}
 
 		/**
@@ -644,8 +642,11 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		// The cast is safe because BoskBase permits only Bosk as a subclass, and hook
 		// registration happens after construction.
 		Bosk<R>.HookRegistration<T> reg = ((Bosk<R>) BoskBase.this).new HookRegistration<>(name, requireNonNull(scope), requireNonNull(action));
-		hooks.add(reg);
-		localDriver.triggerEverywhere(reg);
+		synchronized (localDriver) {
+			hooks.add(reg);
+			localDriver.triggerEverywhereLocked(reg);
+		}
+		localDriver.drainQueueIfAllowed();
 	}
 
 	/**
