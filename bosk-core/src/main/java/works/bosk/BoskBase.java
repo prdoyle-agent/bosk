@@ -2,14 +2,14 @@ package works.bosk;
 
 import java.io.IOException;
 import java.lang.reflect.Type;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedDeque;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
@@ -56,7 +56,7 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 	final RootRef rootRef;
 	final ThreadLocal<R> rootSnapshot = new ThreadLocal<>();
 	final HookRegistrar hookRegistrar;
-	final Queue<Bosk<R>.HookRegistration<?>> hooks = new ConcurrentLinkedQueue<>();
+	final CopyOnWriteArrayList<Bosk<R>.HookRegistration<?>> hooks = new CopyOnWriteArrayList<>();
 	final PathCompiler pathCompiler;
 
 	final Thread.Builder hookThreadBuilder = Thread
@@ -242,11 +242,41 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 	 */
 	private final class LocalDriver implements BoskDriver {
 		final Bosk.DefaultStateFunction<R> initialStateFunction;
-		final Deque<Runnable> hookExecutionQueue = new ConcurrentLinkedDeque<>();
+		final Deque<PendingHookTrigger> hookTriggerQueue = new ConcurrentLinkedDeque<>();
+		final Deque<Runnable> deferredHookExecutions = new ConcurrentLinkedDeque<>();
 		final Semaphore hookExecutionPermit = new Semaphore(1);
 
 		public LocalDriver(Bosk.DefaultStateFunction<R> initialStateFunction) {
 			this.initialStateFunction = initialStateFunction;
+		}
+
+		/**
+		 * The inputs needed to expand an update into hook calls when it reaches the
+		 * head of the queue, rather than expanding it at trigger time. The hook range
+		 * records which registrations existed when the trigger was created; the actual
+		 * change comparison still happens during expansion.
+		 */
+		private final class PendingHookTrigger {
+			final @Nullable R priorRoot;
+			final R rootForHook;
+			final Reference<?> target;
+			final MapValue<String> diagnosticAttributes;
+			final int hookStart;
+			final int hookEnd;
+
+			PendingHookTrigger(@Nullable R priorRoot, R rootForHook, Reference<?> target, MapValue<String> diagnosticAttributes, int hookStart, int hookEnd) {
+				this.priorRoot = priorRoot;
+				this.rootForHook = rootForHook;
+				this.target = target;
+				this.diagnosticAttributes = diagnosticAttributes;
+				this.hookStart = hookStart;
+				this.hookEnd = hookEnd;
+			}
+
+			@Override
+			public String toString() {
+				return "PendingHookTrigger(" + target + ")";
+			}
 		}
 
 		@Override
@@ -340,13 +370,12 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		}
 
 		/**
-		 * Run the given hook on every existing object that matches its scope.
+		 * Queue a trigger that runs the newly registered hook on every existing object
+		 * that matches its scope. The caller must hold this driver's monitor.
 		 */
-		void triggerEverywhere(Bosk<R>.HookRegistration<?> reg) {
-			synchronized (this) {
-				triggerQueueingOfHooks(rootRef, null, currentState, reg);
-			}
-			drainQueueIfAllowed();
+		void triggerEverywhereLocked(int hookIndex) {
+			assert holdsLock(this);
+			hookTriggerQueue.addLast(new PendingHookTrigger(null, currentState, rootRef, context.getAttributes(), hookIndex, hookIndex + 1));
 		}
 
 		/**
@@ -421,45 +450,61 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 
 		private <T> void queueHooks(Reference<T> target, @Nullable R priorRoot) {
 			R rootForHook = currentRoot();
-			for (Bosk<R>.HookRegistration<?> reg : hooks) {
-				triggerQueueingOfHooks(target, priorRoot, rootForHook, reg);
+			int hookCount = hooks.size();
+			boolean anyMatch = false;
+			for (int i = 0; i < hookCount; i++) {
+				if (hooks.get(i).couldMatch(target)) {
+					anyMatch = true;
+					break;
+				}
+			}
+			if (anyMatch) {
+				hookTriggerQueue.addLast(new PendingHookTrigger(priorRoot, rootForHook, target, context.getAttributes(), 0, hookCount));
 			}
 		}
 
 		/**
-		 * For a given {@link Bosk.HookRegistration}, queues up a call to {@link BoskHook#onChanged}
-		 * for each matching object that changed between <code>priorRoot</code> and <code>rootForHook</code>
-		 * when <code>target</code> was updated. If <code>priorRoot</code> is null, the hook is called
-		 * on every matching object that exists in <code>rootForHook</code>.
+		 * Expands a queued trigger into the hook calls it would have queued at trigger
+		 * time. The result is transient: only the batch currently being drained is
+		 * expanded, so the queue retains triggers rather than one entry per hook.
 		 */
-		private <T, S> void triggerQueueingOfHooks(Reference<T> target, @Nullable R priorRoot, R rootForHook, Bosk<R>.HookRegistration<S> reg) {
-			MapValue<String> attributes = context.getAttributes();
-			reg.triggerAction(priorRoot, rootForHook, target, changedRef -> {
-				HOOK_LOGGER.debug("Hook: queue {}({}) due to {}", reg.name(), changedRef, target);
-				hookExecutionQueue.addLast(() -> {
-					// We use two nested try statements here so that the "finally" clause runs within the diagnostic scope
-					try (
-						var _ = setupMDC(name, instanceID);
-						var _ = context.withOnly(attributes)
-					) {
-						try (var _ = newReadSession(rootForHook)) {
-							HOOK_LOGGER.debug("Hook: RUN {}({})", reg.name(), changedRef);
-							reg.hook().onChanged(changedRef);
-						} catch (InterruptedException e) {
-							HOOK_LOGGER.warn("Bosk hook \"{}\" was interrupted; proceeding", reg.name(), e);
-						} catch (RuntimeException e) {
-							HOOK_LOGGER.error("Bosk hook \"{}\" terminated with an exception, which usually indicates a bug. State updates may have been lost", reg.name(), e);
+		private List<Runnable> expand(PendingHookTrigger trigger) {
+			List<Runnable> executions = new ArrayList<>();
+			for (int i = trigger.hookStart; i < trigger.hookEnd; i++) {
+				expandHook(hooks.get(i), trigger, executions);
+			}
+			return executions;
+		}
 
-							// Note that we don't catch Error. The practical reason is to allow users to write
-							// unit tests that throw AssertionError from hooks, but the bigger reason is that
-							// Errors indicate that something has gone dreadfully wrong, and we probably should
-							// not attempt to continue.
-						} finally {
-							HOOK_LOGGER.debug("Hook: end {}({})", reg.name(), changedRef);
-						}
+		private <S> void expandHook(Bosk<R>.HookRegistration<S> reg, PendingHookTrigger trigger, List<Runnable> executions) {
+			reg.triggerAction(trigger.priorRoot, trigger.rootForHook, trigger.target, changedRef ->
+				executions.add(hookTask(reg, changedRef, trigger.rootForHook, trigger.diagnosticAttributes)));
+		}
+
+		private <S> Runnable hookTask(Bosk<R>.HookRegistration<S> reg, Reference<S> changedRef, R rootForHook, MapValue<String> attributes) {
+			return () -> {
+				// We use two nested try statements here so that the "finally" clause runs within the diagnostic scope
+				try (
+					var _ = setupMDC(name, instanceID);
+					var _ = context.withOnly(attributes)
+				) {
+					try (var _ = newReadSession(rootForHook)) {
+						HOOK_LOGGER.debug("Hook: RUN {}({})", reg.name(), changedRef);
+						reg.hook().onChanged(changedRef);
+					} catch (InterruptedException e) {
+						HOOK_LOGGER.warn("Bosk hook \"{}\" was interrupted; proceeding", reg.name(), e);
+					} catch (RuntimeException e) {
+						HOOK_LOGGER.error("Bosk hook \"{}\" terminated with an exception, which usually indicates a bug. State updates may have been lost", reg.name(), e);
+
+						// Note that we don't catch Error. The practical reason is to allow users to write
+						// unit tests that throw AssertionError from hooks, but the bigger reason is that
+						// Errors indicate that something has gone dreadfully wrong, and we probably should
+						// not attempt to continue.
+					} finally {
+						HOOK_LOGGER.debug("Hook: end {}({})", reg.name(), changedRef);
 					}
-				});
-			});
+				}
+			};
 		}
 
 		/**
@@ -500,34 +545,36 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 								HOOK_LOGGER.debug("Interrupted; deferring the remaining queued hooks");
 								return;
 							}
-							Runnable ex = hookExecutionQueue.pollFirst();
+							Runnable ex = deferredHookExecutions.pollFirst();
 							if (ex == null) {
-								break;
-							}
-							// Run the task in a separate virtual thread to prevent ThreadLocals from propagating.
-							// This is slightly tragic, because usually ThreadLocal propagation works just the
-							// way we'd want, but not always. Given the choices "always, sometimes, never", if
-							// we can't achieve "always", then the bosk philosophy prefers "never" over "sometimes".
-							FutureTask<Void> task = new FutureTask<>(ex, null);
-							Thread hookThread = hookThreadBuilder.start(task);
-							try {
-								task.get();
-							} catch (ExecutionException e) {
-								try {
-									throw e.getCause();
-								} catch (RuntimeException | Error cause) {
-									throw cause;
-								} catch (Throwable t) {
-									throw new AssertionError("Hook runnable should catch and wrap checked exceptions", t);
+								PendingHookTrigger trigger = hookTriggerQueue.pollFirst();
+								if (trigger == null) {
+									break;
 								}
+								List<Runnable> expanded = expand(trigger);
+								for (int i = 0; i < expanded.size(); i++) {
+									if (Thread.currentThread().isInterrupted()) {
+										deferRemaining(expanded, i);
+										HOOK_LOGGER.debug("Interrupted; deferring the remaining queued hooks");
+										return;
+									}
+									try {
+										runHookTask(expanded.get(i));
+									} catch (InterruptedException e) {
+										deferRemaining(expanded, i + 1);
+										Thread.currentThread().interrupt();
+										HOOK_LOGGER.warn("Interrupted while running hooks; the running hook was interrupted and terminated, and the remaining queued hooks are deferred to the next update", e);
+										return;
+									} catch (RuntimeException | Error e) {
+										deferRemaining(expanded, i + 1);
+										throw e;
+									}
+								}
+								continue;
+							}
+							try {
+								runHookTask(ex);
 							} catch (InterruptedException e) {
-								// The interrupt is intended for the hook work in flight here.
-								// Deliver it to the running hook, per the BoskHook contract,
-								// and await its termination before proceeding. This is intended
-								// to mimic structured concurrency (StructuredTaskScope.close()):
-								// cancel the in-flight subtasks and wait for them to terminate.
-								hookThread.interrupt();
-								awaitTermination(hookThread);
 								Thread.currentThread().interrupt();
 								HOOK_LOGGER.warn("Interrupted while running hooks; the running hook was interrupted and terminated, and the remaining queued hooks are deferred to the next update", e);
 								return;
@@ -569,7 +616,46 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 				// if another thread queues another hook after this point, that thread will also
 				// succeed in acquiring the permit and will itself drain the queue.
 
-			} while (!hookExecutionQueue.isEmpty());
+			} while (!deferredHookExecutions.isEmpty() || !hookTriggerQueue.isEmpty());
+		}
+
+		private void deferRemaining(List<Runnable> expanded, int from) {
+			for (int i = expanded.size() - 1; i >= from; i--) {
+				deferredHookExecutions.addFirst(expanded.get(i));
+			}
+		}
+
+		/**
+		 * Runs a single expanded hook call on a fresh virtual thread, so that
+		 * ThreadLocals from the caller do not propagate into user hook code.
+		 */
+		private void runHookTask(Runnable ex) throws InterruptedException {
+			// Run the task in a separate virtual thread to prevent ThreadLocals from propagating.
+			// This is slightly tragic, because usually ThreadLocal propagation works just the
+			// way we'd want, but not always. Given the choices "always, sometimes, never", if
+			// we can't achieve "always", then the bosk philosophy prefers "never" over "sometimes".
+			FutureTask<Void> task = new FutureTask<>(ex, null);
+			Thread hookThread = hookThreadBuilder.start(task);
+			try {
+				task.get();
+			} catch (ExecutionException e) {
+				try {
+					throw e.getCause();
+				} catch (RuntimeException | Error cause) {
+					throw cause;
+				} catch (Throwable t) {
+					throw new AssertionError("Hook runnable should catch and wrap checked exceptions", t);
+				}
+			} catch (InterruptedException e) {
+				// The interrupt is intended for the hook work in flight here.
+				// Deliver it to the running hook, per the BoskHook contract,
+				// and await its termination before proceeding. This is intended
+				// to mimic structured concurrency (StructuredTaskScope.close()):
+				// cancel the in-flight subtasks and wait for them to terminate.
+				hookThread.interrupt();
+				awaitTermination(hookThread);
+				throw e;
+			}
 		}
 
 		/**
@@ -602,8 +688,12 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		// The cast is safe because BoskBase permits only Bosk as a subclass, and hook
 		// registration happens after construction.
 		Bosk<R>.HookRegistration<T> reg = ((Bosk<R>) BoskBase.this).new HookRegistration<>(name, requireNonNull(scope), requireNonNull(action));
-		hooks.add(reg);
-		localDriver.triggerEverywhere(reg);
+		synchronized (localDriver) {
+			int index = hooks.size();
+			hooks.add(reg);
+			localDriver.triggerEverywhereLocked(index);
+		}
+		localDriver.drainQueueIfAllowed();
 	}
 
 	/**
