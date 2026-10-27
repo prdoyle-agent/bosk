@@ -471,7 +471,9 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		private <T> void queueHooks(Reference<T> target, @Nullable R priorRoot) {
 			R rootForHook = currentRoot();
 			for (Bosk<R>.HookRegistration<?> reg : hooks) {
-				triggerQueueingOfHooks(target, priorRoot, rootForHook, reg);
+				if (reg.couldMatch(target)) {
+					triggerQueueingOfHooks(target, priorRoot, rootForHook, reg);
+				}
 			}
 		}
 

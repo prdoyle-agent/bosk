@@ -239,6 +239,13 @@ public non-sealed class Bosk<R extends StateTreeNode> extends BoskBase<R> implem
 		}
 
 		/**
+		 * @return whether a change to {@code target} could possibly affect this hook's scope
+		 */
+		boolean couldMatch(Reference<?> target) {
+			return matchedPathFor(target) != null;
+		}
+
+		/**
 		 * Calls <code>action</code> for every object whose path matches <code>scope</code> that
 		 * was changed by a driver event targeting <code>target</code>.
 		 *
@@ -247,26 +254,33 @@ public non-sealed class Bosk<R extends StateTreeNode> extends BoskBase<R> implem
 		 * @param target    The object specified by the driver event
 		 * @param action    The operation to perform for each matching object that could have changed
 		 */
-		void triggerAction(@Nullable R priorRoot, R newRoot, Reference<?> target, Consumer<Reference<S>> action) {			Reference<S> effectiveScope;
+		void triggerAction(@Nullable R priorRoot, R newRoot, Reference<?> target, Consumer<Reference<S>> action) {
+			Reference<S> effectiveScope = effectiveScopeFor(target);
+			if (effectiveScope != null) {
+				triggerCascade(effectiveScope, priorRoot, newRoot, action);
+			}
+		}
+
+		private @Nullable Reference<S> effectiveScopeFor(Reference<?> target) {
+			Path matchedPath = matchedPathFor(target);
+			return matchedPath == null ? null : scope.boundBy(matchedPath);
+		}
+
+		/**
+		 * @return the path this hook's scope should be bound to for a change to
+		 * {@code target}, or null if the change cannot affect this hook
+		 */
+		private @Nullable Path matchedPathFor(Reference<?> target) {
 			int relativeDepth = target.path().length() - scope.path().length();
 			if (relativeDepth >= 0) {
 				// target may be the scope object or a descendant
 				Path candidate = target.path().truncatedBy(relativeDepth);
-				if (scope.path().matches(candidate)) {
-					effectiveScope = scope.boundBy(candidate);
-				} else {
-					return;
-				}
+				return scope.path().matches(candidate) ? candidate : null;
 			} else {
 				// target may be an ancestor of the scope object
 				Path enclosingScope = scope.path().truncatedBy(-relativeDepth);
-				if (enclosingScope.matches(target.path())) {
-					effectiveScope = scope.boundBy(target.path());
-				} else {
-					return;
-				}
+				return enclosingScope.matches(target.path()) ? target.path() : null;
 			}
-			triggerCascade(effectiveScope, priorRoot, newRoot, action);
 		}
 
 		public String name() {
