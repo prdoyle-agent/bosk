@@ -2,6 +2,7 @@ package works.bosk;
 
 import java.io.IOException;
 import java.lang.reflect.Type;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
@@ -251,7 +252,7 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		/**
 		 * Work queued for the hook drain thread.
 		 */
-		private sealed abstract class HookWork permits HookExecution {
+		private sealed abstract class HookWork permits HookExecution, PendingHookTrigger {
 		}
 
 		/**
@@ -294,6 +295,35 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 						HOOK_LOGGER.debug("Hook: end {}({})", registration.name(), changedRef);
 					}
 				}
+			}
+		}
+
+		/**
+		 * The inputs needed to expand an update into hook calls when it reaches the
+		 * head of the queue, rather than expanding it at trigger time. The hook range
+		 * records which registrations existed when the trigger was created; the actual
+		 * change comparison still happens during expansion.
+		 */
+		private final class PendingHookTrigger extends HookWork {
+			final @Nullable R priorRoot;
+			final R rootForHook;
+			final Reference<?> target;
+			final MapValue<String> diagnosticAttributes;
+			final int hookStart;
+			final int hookEnd;
+
+			PendingHookTrigger(@Nullable R priorRoot, R rootForHook, Reference<?> target, MapValue<String> diagnosticAttributes, int hookStart, int hookEnd) {
+				this.priorRoot = priorRoot;
+				this.rootForHook = rootForHook;
+				this.target = target;
+				this.diagnosticAttributes = diagnosticAttributes;
+				this.hookStart = hookStart;
+				this.hookEnd = hookEnd;
+			}
+
+			@Override
+			public String toString() {
+				return "PendingHookTrigger(" + target + ")";
 			}
 		}
 
@@ -388,12 +418,12 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		}
 
 		/**
-		 * Queue the initial notifications for a newly registered hook. The caller
-		 * must hold this driver's monitor.
+		 * Queue a trigger that runs the newly registered hook on every existing object
+		 * that matches its scope. The caller must hold this driver's monitor.
 		 */
-		void triggerEverywhereLocked(Bosk<R>.HookRegistration<?> reg) {
+		void triggerEverywhereLocked(int hookIndex) {
 			assert holdsLock(this);
-			triggerQueueingOfHooks(rootRef, null, currentState, reg);
+			hookQueue.addLast(new PendingHookTrigger(null, currentState, rootRef, context.getAttributes(), hookIndex, hookIndex + 1));
 		}
 
 		/**
@@ -468,25 +498,35 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 
 		private <T> void queueHooks(Reference<T> target, @Nullable R priorRoot) {
 			R rootForHook = currentRoot();
-			for (Bosk<R>.HookRegistration<?> reg : hooks) {
-				if (reg.couldMatch(target)) {
-					triggerQueueingOfHooks(target, priorRoot, rootForHook, reg);
+			int hookCount = hooks.size();
+			boolean anyMatch = false;
+			for (int i = 0; i < hookCount; i++) {
+				if (hooks.get(i).couldMatch(target)) {
+					anyMatch = true;
+					break;
 				}
+			}
+			if (anyMatch) {
+				hookQueue.addLast(new PendingHookTrigger(priorRoot, rootForHook, target, context.getAttributes(), 0, hookCount));
 			}
 		}
 
 		/**
-		 * For a given {@link Bosk.HookRegistration}, queues up a call to {@link BoskHook#onChanged}
-		 * for each matching object that changed between <code>priorRoot</code> and <code>rootForHook</code>
-		 * when <code>target</code> was updated. If <code>priorRoot</code> is null, the hook is called
-		 * on every matching object that exists in <code>rootForHook</code>.
+		 * Expands a queued trigger into the hook calls it would have queued at trigger
+		 * time. The result is transient: only the batch currently being drained is
+		 * expanded, so the queue retains triggers rather than one entry per hook.
 		 */
-		private <T, S> void triggerQueueingOfHooks(Reference<T> target, @Nullable R priorRoot, R rootForHook, Bosk<R>.HookRegistration<S> reg) {
-			MapValue<String> attributes = context.getAttributes();
-			reg.triggerAction(priorRoot, rootForHook, target, changedRef -> {
-				HOOK_LOGGER.debug("Hook: queue {}({}) due to {}", reg.name(), changedRef, target);
-				hookQueue.addLast(new HookExecution<>(reg, changedRef, rootForHook, attributes));
-			});
+		private List<HookExecution<?>> expand(PendingHookTrigger trigger) {
+			List<HookExecution<?>> executions = new ArrayList<>();
+			for (int i = trigger.hookStart; i < trigger.hookEnd; i++) {
+				expandHook(hooks.get(i), trigger, executions);
+			}
+			return executions;
+		}
+
+		private <S> void expandHook(Bosk<R>.HookRegistration<S> reg, PendingHookTrigger trigger, List<HookExecution<?>> executions) {
+			reg.triggerAction(trigger.priorRoot, trigger.rootForHook, trigger.target,
+				changedRef -> executions.add(new HookExecution<>(reg, changedRef, trigger.rootForHook, trigger.diagnosticAttributes)));
 		}
 
 		/**
@@ -531,13 +571,34 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 							if (work == null) {
 								break;
 							}
-							HookExecution<?> execution = (HookExecution<?>) work;
-							try {
-								runHookTask(execution::run);
-							} catch (InterruptedException e) {
-								Thread.currentThread().interrupt();
-								HOOK_LOGGER.warn("Interrupted while running hooks; the running hook was interrupted and terminated, and the remaining queued hooks are deferred to the next update", e);
-								return;
+							if (work instanceof HookExecution<?> execution) {
+								try {
+									runHookTask(execution::run);
+								} catch (InterruptedException e) {
+									Thread.currentThread().interrupt();
+									HOOK_LOGGER.warn("Interrupted while running hooks; the running hook was interrupted and terminated, and the remaining queued hooks are deferred to the next update", e);
+									return;
+								}
+							} else if (work instanceof PendingHookTrigger trigger) {
+								List<HookExecution<?>> expanded = expand(trigger);
+								for (int i = 0; i < expanded.size(); i++) {
+									if (Thread.currentThread().isInterrupted()) {
+										deferRemaining(expanded, i);
+										HOOK_LOGGER.debug("Interrupted; deferring the remaining queued hooks");
+										return;
+									}
+									try {
+										runHookTask(expanded.get(i)::run);
+									} catch (InterruptedException e) {
+										deferRemaining(expanded, i + 1);
+										Thread.currentThread().interrupt();
+										HOOK_LOGGER.warn("Interrupted while running hooks; the running hook was interrupted and terminated, and the remaining queued hooks are deferred to the next update", e);
+										return;
+									} catch (RuntimeException | Error e) {
+										deferRemaining(expanded, i + 1);
+										throw e;
+									}
+								}
 							}
 						}
 					} finally {
@@ -577,6 +638,12 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 				// succeed in acquiring the permit and will itself drain the queue.
 
 			} while (!hookQueue.isEmpty());
+		}
+
+		private void deferRemaining(List<HookExecution<?>> expanded, int from) {
+			for (int i = expanded.size() - 1; i >= from; i--) {
+				hookQueue.addFirst(expanded.get(i));
+			}
 		}
 
 		/**
@@ -643,8 +710,9 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		// registration happens after construction.
 		Bosk<R>.HookRegistration<T> reg = ((Bosk<R>) BoskBase.this).new HookRegistration<>(name, requireNonNull(scope), requireNonNull(action));
 		synchronized (localDriver) {
+			int hookIndex = hooks.size();
 			hooks.add(reg);
-			localDriver.triggerEverywhereLocked(reg);
+			localDriver.triggerEverywhereLocked(hookIndex);
 		}
 		localDriver.drainQueueIfAllowed();
 	}
