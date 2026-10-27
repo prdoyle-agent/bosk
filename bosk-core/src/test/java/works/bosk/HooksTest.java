@@ -192,6 +192,111 @@ public class HooksTest extends AbstractBoskTest {
 			"The late hook must see the current state once, not the updates queued before it was registered");
 	}
 
+	@Test
+	void hookInterrupted_defersRemainingHooks() throws InterruptedException {
+		Identifier newChildID = Identifier.from("newChild");
+		CountDownLatch firstHookStarted = new CountDownLatch(1);
+		CountDownLatch firstHookInterrupted = new CountDownLatch(1);
+		CountDownLatch gate = new CountDownLatch(1);
+		bosk.hookRegistrar().registerHook("first", refs.child(newChildID), _ -> {
+			firstHookStarted.countDown();
+			try {
+				gate.await();
+			} catch (InterruptedException e) {
+				firstHookInterrupted.countDown();
+			}
+		});
+		bosk.hookRegistrar().registerHook("second", refs.child(newChildID), recorder.hookNamed("second"));
+
+		Thread submitter = new Thread(() ->
+			bosk.driver().submitReplacement(refs.child(newChildID),
+				new TestChild(newChildID, "created", TestEnum.OK, Catalog.empty())));
+		submitter.start();
+
+		assertTrue(firstHookStarted.await(10, SECONDS), "The first hook must start running");
+		submitter.interrupt();
+		assertTrue(firstHookInterrupted.await(10, SECONDS), "The first hook must receive the interrupt");
+		submitter.join(10_000);
+		assertFalse(submitter.isAlive(), "The submitter must return after interrupting the hook");
+		assertEquals(emptyList(), recorder.events(), "The second hook must be deferred, not dropped or run yet");
+
+		// An unrelated update gives the drain thread a chance to run the deferred hook.
+		bosk.driver().submitReplacement(refs.childString(child1), "unrelated");
+
+		TestChild expected = new TestChild(newChildID, "created", TestEnum.OK, Catalog.empty());
+		assertEquals(
+			singletonList(new HookRecorder.Event("second", HookRecorder.Event.Kind.CHANGED, refs.child(newChildID), expected)),
+			recorder.events(),
+			"The deferred hook must run with the snapshot of the update that triggered it");
+	}
+
+	@Test
+	void hookInterrupted_deferredHooksRunBeforeLaterTriggers() throws InterruptedException {
+		Identifier newChildID = Identifier.from("newChild");
+		CountDownLatch firstHookStarted = new CountDownLatch(1);
+		CountDownLatch firstHookInterrupted = new CountDownLatch(1);
+		CountDownLatch gate = new CountDownLatch(1);
+		bosk.hookRegistrar().registerHook("first", refs.child(newChildID), _ -> {
+			bosk.driver().submitReplacement(refs.childString(child1), "from first hook");
+			firstHookStarted.countDown();
+			try {
+				gate.await();
+			} catch (InterruptedException e) {
+				firstHookInterrupted.countDown();
+			}
+		});
+		bosk.hookRegistrar().registerHook("second", refs.child(newChildID), recorder.hookNamed("second"));
+		bosk.hookRegistrar().registerHook("third", refs.child(child1), recorder.hookNamed("third"));
+		recorder.restart();
+
+		Thread submitter = new Thread(() ->
+			bosk.driver().submitReplacement(refs.child(newChildID),
+				new TestChild(newChildID, "created", TestEnum.OK, Catalog.empty())));
+		submitter.start();
+
+		assertTrue(firstHookStarted.await(10, SECONDS), "The first hook must start running");
+		submitter.interrupt();
+		assertTrue(firstHookInterrupted.await(10, SECONDS), "The first hook must receive the interrupt");
+		submitter.join(10_000);
+		assertFalse(submitter.isAlive(), "The submitter must return after interrupting the hook");
+
+		// The first hook submitted an update while it was running, so the queue holds
+		// that update's trigger behind the deferred second hook.
+		bosk.driver().submitReplacement(refs.childString(child2), "unrelated");
+
+		assertEquals(
+			asList(
+				new HookRecorder.Event("second", HookRecorder.Event.Kind.CHANGED, refs.child(newChildID),
+					new TestChild(newChildID, "created", TestEnum.OK, Catalog.empty())),
+				new HookRecorder.Event("third", HookRecorder.Event.Kind.CHANGED, refs.child(child1),
+					originalChild1.withString("from first hook"))),
+			recorder.events(),
+			"The deferred hook must run before the trigger queued while the first hook was running");
+	}
+
+	@Test
+	void hookError_defersRemainingHooks() {
+		Identifier newChildID = Identifier.from("newChild");
+		bosk.hookRegistrar().registerHook("first", refs.child(newChildID), _ -> {
+			throw new AssertionError("Hook failure");
+		});
+		bosk.hookRegistrar().registerHook("second", refs.child(newChildID), recorder.hookNamed("second"));
+
+		assertThrows(AssertionError.class, () ->
+			bosk.driver().submitReplacement(refs.child(newChildID),
+				new TestChild(newChildID, "created", TestEnum.OK, Catalog.empty())));
+
+		assertEquals(emptyList(), recorder.events(), "The second hook must be deferred, not dropped or run yet");
+
+		bosk.driver().submitReplacement(refs.childString(child1), "unrelated");
+
+		TestChild expected = new TestChild(newChildID, "created", TestEnum.OK, Catalog.empty());
+		assertEquals(
+			singletonList(new HookRecorder.Event("second", HookRecorder.Event.Kind.CHANGED, refs.child(newChildID), expected)),
+			recorder.events(),
+			"The deferred hook must run with the snapshot of the update that triggered it");
+	}
+
 	@ParameterizedTest
 	@EnumSource(Variant.class)
 	void basic_noIrrelevantHooks(Variant variant) {
