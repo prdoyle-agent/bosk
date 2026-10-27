@@ -2,17 +2,23 @@ package works.bosk;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
 import works.bosk.annotations.ReferencePath;
+import works.bosk.exceptions.InvalidTypeException;
 import works.bosk.testing.drivers.AbstractDriverTest;
 import works.bosk.testing.drivers.DriverConformanceTest;
 import works.bosk.testing.drivers.state.TestEntity;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static works.bosk.logging.MdcKeys.BOSK_INSTANCE_ID;
@@ -51,6 +57,45 @@ public class BoskContextTest extends AbstractDriverTest {
 		}
 		bosk.driver().flush();
 		assertTrue(diagnosticsVerified.tryAcquire(5, SECONDS));
+	}
+
+	@Test
+	void hookExecution_seesUpdateContext() throws IOException, InterruptedException, InvalidTypeException {
+		Reference<String> stringRef = bosk.rootReference().then(String.class, "string");
+		BlockingQueue<MapValue<String>> observed = new LinkedBlockingQueue<>();
+		CountDownLatch blockerStarted = new CountDownLatch(1);
+		CountDownLatch gate = new CountDownLatch(1);
+		AtomicBoolean block = new AtomicBoolean(false);
+
+		bosk.hookRegistrar().registerHook("blocker", bosk.rootReference(), _ -> {
+			if (block.compareAndSet(true, false)) {
+				blockerStarted.countDown();
+				gate.await();
+			}
+		});
+		bosk.hookRegistrar().registerHook("observer", bosk.rootReference(),
+			_ -> observed.put(bosk.context().getAttributes()));
+		observed.clear();
+		block.set(true);
+
+		Thread drainer = new Thread(() -> bosk.driver().submitReplacement(stringRef, "first update"));
+		drainer.start();
+		assertTrue(blockerStarted.await(10, SECONDS), "The blocker hook must start running");
+
+		// Submit while another thread holds the hook permit, so this update's
+		// expansion happens later, on the drainer thread.
+		MapValue<String> updateAttributes = MapValue.singleton("updateAttribute", "updateValue");
+		try (var _ = bosk.context().withAttributes(updateAttributes)) {
+			bosk.driver().submitReplacement(stringRef, "second update");
+		}
+		gate.countDown();
+		drainer.join(10_000);
+		assertFalse(drainer.isAlive(), "The drainer must finish");
+
+		assertEquals(MapValue.empty(), observed.poll(5, SECONDS),
+			"The first update's hook sees no diagnostic attributes");
+		assertEquals(updateAttributes, observed.poll(5, SECONDS),
+			"The hook should see the attributes of the update that triggered it, even though another thread expands it");
 	}
 
 	@Test
