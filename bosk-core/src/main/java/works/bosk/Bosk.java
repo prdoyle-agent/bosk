@@ -242,16 +242,7 @@ public non-sealed class Bosk<R extends StateTreeNode> extends BoskBase<R> implem
 		 * @return whether a change to {@code target} could possibly affect this hook's scope
 		 */
 		boolean couldMatch(Reference<?> target) {
-			int relativeDepth = target.path().length() - scope.path().length();
-			if (relativeDepth >= 0) {
-				// target may be the scope object or a descendant
-				Path candidate = target.path().truncatedBy(relativeDepth);
-				return scope.path().matches(candidate);
-			} else {
-				// target may be an ancestor of the scope object
-				Path enclosingScope = scope.path().truncatedBy(-relativeDepth);
-				return enclosingScope.matches(target.path());
-			}
+			return matchedPathFor(target) != null;
 		}
 
 		/**
@@ -271,23 +262,24 @@ public non-sealed class Bosk<R extends StateTreeNode> extends BoskBase<R> implem
 		}
 
 		private @Nullable Reference<S> effectiveScopeFor(Reference<?> target) {
+			Path matchedPath = matchedPathFor(target);
+			return matchedPath == null ? null : scope.boundBy(matchedPath);
+		}
+
+		/**
+		 * @return the path this hook's scope should be bound to for a change to
+		 * {@code target}, or null if the change cannot affect this hook
+		 */
+		private @Nullable Path matchedPathFor(Reference<?> target) {
 			int relativeDepth = target.path().length() - scope.path().length();
 			if (relativeDepth >= 0) {
 				// target may be the scope object or a descendant
 				Path candidate = target.path().truncatedBy(relativeDepth);
-				if (scope.path().matches(candidate)) {
-					return scope.boundBy(candidate);
-				} else {
-					return null;
-				}
+				return scope.path().matches(candidate) ? candidate : null;
 			} else {
 				// target may be an ancestor of the scope object
 				Path enclosingScope = scope.path().truncatedBy(-relativeDepth);
-				if (enclosingScope.matches(target.path())) {
-					return scope.boundBy(target.path());
-				} else {
-					return null;
-				}
+				return enclosingScope.matches(target.path()) ? target.path() : null;
 			}
 		}
 
