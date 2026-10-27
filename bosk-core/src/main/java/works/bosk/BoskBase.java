@@ -325,11 +325,6 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 				this.hookStart = hookStart;
 				this.hookEnd = hookEnd;
 			}
-
-			@Override
-			public String toString() {
-				return "PendingHookTrigger(" + target + ")";
-			}
 		}
 
 		@Override
@@ -531,8 +526,10 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		}
 
 		private <S> void expandHook(Bosk<R>.HookRegistration<S> reg, PendingHookTrigger trigger, List<HookExecution<?>> executions) {
-			reg.triggerAction(trigger.priorRoot, trigger.rootForHook, trigger.target,
-				changedRef -> executions.add(new HookExecution<>(reg, changedRef, trigger.rootForHook, trigger.diagnosticAttributes)));
+			reg.triggerAction(trigger.priorRoot, trigger.rootForHook, trigger.target, changedRef -> {
+				HOOK_LOGGER.debug("Hook: queue {}({}) due to {}", reg.name(), changedRef, trigger.target);
+				executions.add(new HookExecution<>(reg, changedRef, trigger.rootForHook, trigger.diagnosticAttributes));
+			});
 		}
 
 		/**
