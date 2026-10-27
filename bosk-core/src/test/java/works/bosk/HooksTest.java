@@ -157,6 +157,41 @@ public class HooksTest extends AbstractBoskTest {
 		assertTrue(hookTerminated.get(), "The hook must terminate before submitReplacement returns");
 	}
 
+	@Test
+	void hookRegisteredWhileBacklogIsQueued_seesOnlyCurrentState() throws InterruptedException {
+		Identifier newChildID = Identifier.from("newChild");
+		CountDownLatch firstHookStarted = new CountDownLatch(1);
+		CountDownLatch gate = new CountDownLatch(1);
+		bosk.hookRegistrar().registerHook("blocking", refs.child(newChildID), _ -> {
+			firstHookStarted.countDown();
+			try {
+				gate.await();
+			} catch (InterruptedException e) {
+				throw new AssertionError("Unexpected interrupt", e);
+			}
+		});
+
+		Thread submitter = new Thread(() ->
+			bosk.driver().submitReplacement(refs.child(newChildID),
+				new TestChild(newChildID, "first", TestEnum.OK, Catalog.empty())));
+		submitter.start();
+		assertTrue(firstHookStarted.await(10, SECONDS), "The first hook must start running");
+
+		// Both of these happen while the first hook is still running.
+		bosk.driver().submitReplacement(refs.childString(newChildID), "second");
+		bosk.hookRegistrar().registerHook("late", refs.child(newChildID), recorder.hookNamed("late"));
+
+		gate.countDown();
+		submitter.join(10_000);
+		assertFalse(submitter.isAlive(), "The submitter must finish draining the hooks");
+
+		TestChild expected = new TestChild(newChildID, "second", TestEnum.OK, Catalog.empty());
+		assertEquals(
+			singletonList(new HookRecorder.Event("late", HookRecorder.Event.Kind.CHANGED, refs.child(newChildID), expected)),
+			recorder.events(),
+			"The late hook must see the current state once, not the updates queued before it was registered");
+	}
+
 	@ParameterizedTest
 	@EnumSource(Variant.class)
 	void basic_noIrrelevantHooks(Variant variant) {
