@@ -646,6 +646,11 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 			} while (!hookQueue.isEmpty());
 		}
 
+		/**
+		 * Re-queues the unrun calls at the head, ahead of any triggers queued while
+		 * this batch was being drained. Those triggers belong to later updates, and
+		 * running them first would break the breadth-first ordering guarantee.
+		 */
 		private void deferRemaining(List<HookExecution<?>> expanded, int from) {
 			for (int i = expanded.size() - 1; i >= from; i--) {
 				hookQueue.addFirst(expanded.get(i));
