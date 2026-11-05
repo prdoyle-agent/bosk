@@ -52,6 +52,7 @@ import static java.util.Collections.singletonList;
 import static java.util.Comparator.comparing;
 import static java.util.stream.Collectors.toCollection;
 import static java.util.stream.Collectors.toList;
+import static org.bson.BsonBoolean.FALSE;
 import static org.bson.BsonBoolean.TRUE;
 import static works.bosk.Path.parseParameterized;
 import static works.bosk.drivers.mongo.internal.BsonFormatter.docBsonPath;
@@ -747,9 +748,10 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		}
 		String key = BsonFormatter.dottedFieldNameOf(target, startingRef);
 		LOGGER.debug("| Pre-delete field {} in {}", key, startingRef);
-		doUpdate( // Important: don't bump the revision field because that's how we identify the last event in a transaction
-			new BsonDocument("$unset", new BsonDocument(key, BsonNull.VALUE)),
-			standardPreconditions(target, startingRef, filter));
+		BsonDocument preDelete = isStub
+			? new BsonDocument("$set", new BsonDocument(key, FALSE))
+			: new BsonDocument("$unset", new BsonDocument(key, BsonNull.VALUE));
+		doUpdate(preDelete, standardPreconditions(target, startingRef, filter));
 	}
 
 	private <T> BsonDocument standardPreconditions(Reference<T> target, Reference<?> startingRef, BsonDocument filter) {
