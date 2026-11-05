@@ -586,12 +586,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		}
 		if (rootRef.equals(mainRef)) {
 			LOGGER.debug("| Root ref is main ref");
-			LOGGER.debug("| Pre-delete on root document");
-			String key = BsonFormatter.dottedFieldNameOf(target, rootRef);
-			LOGGER.debug("| Pre-delete field {}", key);
-			doUpdate( // Important: don't bump the revision field because that's how we identify the last event in a transaction
-				new BsonDocument("$unset", new BsonDocument(key, BsonNull.VALUE)),
-				standardRootPreconditions(target));
+			preDeleteField(target, rootRef, documentFilter(rootRef));
 			LOGGER.debug("| Update root document");
 			boolean applied = doUpdate(replacementDoc(target, value, rootRef), standardRootPreconditions(target));
 			if (!applied) {
@@ -599,7 +594,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 				collection.abortTransaction();
 			}
 		} else {
-// Note: don't use mainPart's ID. TODO: Is this ok? Why is the ID wrong?
+			// Note: don't use mainPart's ID. TODO: Is this ok? Why is the ID wrong?
 			BsonDocument filter = documentFilter(mainRef);
 			if (target.equals(mainRef)) {
 				// Upsert the main doc
@@ -624,9 +619,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 
 			// Update part of the main doc (which must already exist)
 			String key = BsonFormatter.dottedFieldNameOf(target, mainRef);
-			LOGGER.debug("| Pre-delete field {} in {}", key, mainRef);
-			BsonDocument preDelete = new BsonDocument("$unset", new BsonDocument(key, BsonNull.VALUE));
-			doUpdate(preDelete, standardPreconditions(target, mainRef, filter));
+			preDeleteField(target, mainRef, filter);
 			LOGGER.debug("| Set field {} in {}: {}", key, mainRef, value);
 			BsonDocument mainUpdate = new BsonDocument("$set", new BsonDocument(key, value));
 			// If the main document doesn't exist (or its structure doesn't match), the
@@ -732,6 +725,14 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 
 	private <T> BsonDocument standardRootPreconditions(Reference<T> target) {
 		return standardPreconditions(target, rootRef, documentFilter(rootRef));
+	}
+
+	private <T> void preDeleteField(Reference<T> target, Reference<?> startingRef, BsonDocument filter) {
+		String key = BsonFormatter.dottedFieldNameOf(target, startingRef);
+		LOGGER.debug("| Pre-delete field {} in {}", key, startingRef);
+		doUpdate( // Important: don't bump the revision field because that's how we identify the last event in a transaction
+			new BsonDocument("$unset", new BsonDocument(key, BsonNull.VALUE)),
+			standardPreconditions(target, startingRef, filter));
 	}
 
 	private <T> BsonDocument standardPreconditions(Reference<T> target, Reference<?> startingRef, BsonDocument filter) {
