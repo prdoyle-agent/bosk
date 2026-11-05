@@ -579,14 +579,17 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		LOGGER.debug("doReplacement({})", target);
 		Reference<?> mainRef = mainRef(target);
 		BsonValue value = formatter.object2bsonValue(newValue, target.targetType());
+		boolean hasSubParts;
 		if (value instanceof BsonDocument b) {
 			deletePartsUnder(target);
-			upsertAndRemoveSubParts(target, b);
+			hasSubParts = upsertAndRemoveSubParts(target, b);
 			// Note that value will now have the sub-parts removed
+		} else {
+			hasSubParts = false;
 		}
 		if (rootRef.equals(mainRef)) {
 			LOGGER.debug("| Root ref is main ref");
-			preDeleteField(target, rootRef, documentFilter(rootRef));
+			preDeleteField(target, rootRef, documentFilter(rootRef), hasSubParts, false);
 			LOGGER.debug("| Update root document");
 			boolean applied = doUpdate(replacementDoc(target, value, rootRef), standardRootPreconditions(target));
 			if (!applied) {
@@ -596,7 +599,8 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		} else {
 			// Note: don't use mainPart's ID. TODO: Is this ok? Why is the ID wrong?
 			BsonDocument filter = documentFilter(mainRef);
-			if (target.equals(mainRef)) {
+			boolean preDeleteIsStub = target.equals(mainRef);
+			if (preDeleteIsStub) {
 				// Upsert the main doc
 				// TODO: merge this with the same code in upsertAndRemoveSubParts
 				LOGGER.debug("| Pre-delete main document");
@@ -619,7 +623,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 
 			// Update part of the main doc (which must already exist)
 			String key = BsonFormatter.dottedFieldNameOf(target, mainRef);
-			preDeleteField(target, mainRef, filter);
+			preDeleteField(target, mainRef, filter, hasSubParts, preDeleteIsStub);
 			LOGGER.debug("| Set field {} in {}: {}", key, mainRef, value);
 			BsonDocument mainUpdate = new BsonDocument("$set", new BsonDocument(key, value));
 			// If the main document doesn't exist (or its structure doesn't match), the
@@ -727,7 +731,20 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		return standardPreconditions(target, rootRef, documentFilter(rootRef));
 	}
 
-	private <T> void preDeleteField(Reference<T> target, Reference<?> startingRef, BsonDocument filter) {
+	/**
+	 * Pre-deletes the target field so that the main update always appears in the
+	 * change stream, even when the new value is unchanged.
+	 * <p>
+	 * A pre-delete is only needed when the write scattered sub-parts, or when the
+	 * target is a whole main document whose parent stub must be re-emitted. For a
+	 * leaf write, the main update either carries the changed field or is a no-op
+	 * handled by the revision-only path.
+	 */
+	private <T> void preDeleteField(Reference<T> target, Reference<?> startingRef, BsonDocument filter, boolean hasSubParts, boolean isStub) {
+		if (!isStub && !hasSubParts) {
+			LOGGER.debug("| Skipping pre-delete for {}: no sub-parts", target);
+			return;
+		}
 		String key = BsonFormatter.dottedFieldNameOf(target, startingRef);
 		LOGGER.debug("| Pre-delete field {} in {}", key, startingRef);
 		doUpdate( // Important: don't bump the revision field because that's how we identify the last event in a transaction
@@ -881,7 +898,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	/**
 	 * @param value is mutated to stub-out the parts written to the database
 	 */
-	private <T> void upsertAndRemoveSubParts(Reference<T> target, BsonDocument value) {
+	private <T> boolean upsertAndRemoveSubParts(Reference<T> target, BsonDocument value) {
 		List<BsonDocument> allParts = scatter(target, value);
 		// NOTE: `value` has now been mutated so the parts have been stubbed out
 
@@ -899,6 +916,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			LOGGER.debug("| Insert result: {}", result);
 		}
 
+		return !subParts.isEmpty();
 	}
 
 	@Override
