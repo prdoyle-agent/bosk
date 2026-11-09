@@ -165,6 +165,7 @@ public final class LoadRunner {
 		for (long opCount : opCounts) {
 			ops += opCount;
 		}
+		System.out.println("Per-thread measured ops: " + java.util.Arrays.toString(opCounts));
 		if (profile) {
 			mongo.dumpProfile(MONGO_DATABASE, MONGO_COLLECTION, runId);
 		}
@@ -216,8 +217,29 @@ public final class LoadRunner {
 	) {
 		try {
 			start.await();
+			String slowEnv = System.getenv("LOAD_SLOW_THREAD_NANOS");
+			long slowNanos = slowEnv == null ? 0L : Long.parseLong(slowEnv);
+			String slowIndexEnv = System.getenv("LOAD_SLOW_THREAD_INDEX");
+			int slowThreadIndex = slowIndexEnv == null ? 1 : Integer.parseInt(slowIndexEnv);
+			boolean idleThread = "true".equals(System.getenv("LOAD_IDLE_THREAD")) && threadIndex == slowThreadIndex;
+			boolean slowThread = slowNanos > 0 && threadIndex == slowThreadIndex;
+			if (idleThread) {
+				while (!stop.get()) {
+					Thread.sleep(10);
+				}
+				return;
+			}
+			long nextSlowDeadline = System.nanoTime();
 			long iteration = 0;
 			while (!stop.get()) {
+				if (slowThread) {
+					long now = System.nanoTime();
+					if (nextSlowDeadline > now) {
+						Thread.sleep(Duration.ofNanos(nextSlowDeadline - now));
+						continue;
+					}
+					nextSlowDeadline = now + slowNanos;
+				}
 				boolean record = measuring.get();
 				long operationStart = System.nanoTime();
 				try {
