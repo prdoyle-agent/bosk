@@ -1,6 +1,7 @@
 [versions]
 graphql-java = "26.1"
 hamcrest = "3.0"
+hdrhistogram = "2.2.2"
 jackson = "3.2.4"
 jetbrains-annotations = "26.1.0"
 jspecify = "1.0.1"
@@ -19,6 +20,7 @@ graphql-java = { module = "com.graphql-java:graphql-java", version.ref = "graphq
 hamcrest = { module = "org.hamcrest:hamcrest", version.ref = "hamcrest" }
 hamcrest-library = { module = "org.hamcrest:hamcrest-library", version.ref = "hamcrest" }
 hikari = { module = "com.zaxxer:HikariCP", version = "7.1.0" }
+hdrhistogram = { module = "org.hdrhistogram:HdrHistogram", version.ref = "hdrhistogram" }
 jackson-bom = { module = "tools.jackson:jackson-bom", version.ref = "jackson" }
 jackson-annotations = { module = "com.fasterxml.jackson.core:jackson-annotations" }
 jackson-databind = { module = "tools.jackson.core:jackson-databind" }
