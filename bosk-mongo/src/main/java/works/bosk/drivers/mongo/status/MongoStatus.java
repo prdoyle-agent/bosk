@@ -20,11 +20,17 @@ public record MongoStatus(
 		return new MongoStatus(
 			this.error,
 			new ManifestStatus(
-				Manifest.forFormat(preferredFormat),
+				// The format id is not part of the desired state, so the preferred
+				// manifest borrows the actual one, keeping the id out of the comparison.
+				Manifest.forFormat(preferredFormat, formatIdOf(actualManifest)),
 				actualManifest
 			),
 			this.state
 		);
+	}
+
+	private static works.bosk.Identifier formatIdOf(StateTreeNode actualManifest) {
+		return actualManifest instanceof Manifest manifest? manifest.formatId(): Manifest.newFormatId();
 	}
 
 	public boolean isAllClear() {

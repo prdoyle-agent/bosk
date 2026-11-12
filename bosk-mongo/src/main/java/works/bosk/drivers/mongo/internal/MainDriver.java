@@ -59,7 +59,6 @@ import static com.mongodb.client.model.Sorts.ascending;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static works.bosk.ReferenceUtils.rawClass;
-import static works.bosk.drivers.mongo.MongoDriverSettings.DatabaseFormat.SEQUOIA;
 import static works.bosk.drivers.mongo.MongoDriverSettings.InitialDatabaseUnavailableMode.DISCONNECT;
 import static works.bosk.logging.MappedDiagnosticContext.setupMDC;
 
@@ -347,7 +346,8 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			try (
 				var session = queryCollection.newSession()
 			) {
-				FormatDriver<R> preferredDriver = newPreferredFormatDriver();
+				Identifier formatId = Manifest.newFormatId();
+				FormatDriver<R> preferredDriver = newPreferredFormatDriver(formatId);
 				StateAndMetadata<R> priorContents = new StateAndMetadata<>(entireState, Optional.empty(), Map.of());
 
 				// The state document(s) and the manifest must be written atomically,
@@ -358,7 +358,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				try (var _ = boskInfo.context().withOnly(diagnosticAttributes)) {
 					preferredDriver.writeAllState(priorContents);
 				}
-				writeManifest(Manifest.forFormat(driverSettings.preferredDatabaseFormat()));
+				writeManifest(Manifest.forFormat(driverSettings.preferredDatabaseFormat(), formatId));
 				session.commitTransactionIfAny();
 				// We can now publish the driver knowing that the transaction has committed
 				publishFormatDriver(preferredDriver);
@@ -404,7 +404,10 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 						// that affect event processing (field tracking and flush locks, respectively).
 						synchronized (receiver) {
 							StateAndMetadata<R> allState = currentFormatDriver().loadAllState();
-							FormatDriver<R> newFormatDriver = newPreferredFormatDriver();
+							DatabaseFormat preferredFormat = driverSettings.preferredDatabaseFormat();
+							boolean formatChanged = !preferredFormat.equals(driverInUse.format());
+							Identifier formatId = formatChanged ? Manifest.newFormatId() : driverInUse.formatId();
+							FormatDriver<R> newFormatDriver = newPreferredFormatDriver(formatId);
 
 							// The manifest is replaced by writeManifest anyway,
 							// so deleting it has no value; and if we do delete it, then every
@@ -417,7 +420,9 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 							queryCollection.deleteMany(deletionFilter);
 
 							newFormatDriver.writeAllState(allState);
-							writeManifest(Manifest.forFormat(driverSettings.preferredDatabaseFormat()));
+							if (formatChanged) {
+								writeManifest(Manifest.forFormat(preferredFormat, formatId));
+							}
 							return newFormatDriver;
 						}
 					} catch (InvalidCollectionContentsException e) {
@@ -762,15 +767,14 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		}
 	}
 
-	private FormatDriver<R> newPreferredFormatDriver() {
-		return newFormatDriver(driverSettings.preferredDatabaseFormat());
+	private FormatDriver<R> newPreferredFormatDriver(Identifier formatId) {
+		return newFormatDriver(driverSettings.preferredDatabaseFormat(), formatId);
 	}
 
 	private FormatDriver<R> detectFormat() throws UninitializedCollectionException, UnrecognizedFormatException {
 		LOGGER.debug("Detecting format");
 		Manifest manifest = loadManifest().manifest();
-		DatabaseFormat format = manifest.pando().isPresent()? manifest.pando().get() : SEQUOIA;
-		return newFormatDriver(format);
+		return newFormatDriver(manifest.format(), manifest.formatId());
 	}
 
 	record ManifestInfo(Manifest manifest, @Nullable BsonString manifestId) {}
@@ -835,7 +839,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		return new UpdateDriver(driver, queryCollection, timescaleMS, reason -> setDisconnectedDriver(reason, driver));
 	}
 
-	private FormatDriver<R> newFormatDriver(DatabaseFormat format) {
+	private FormatDriver<R> newFormatDriver(DatabaseFormat format, Identifier formatId) {
 		return switch (format) {
 			case SequoiaFormat _ -> new SequoiaFormatDriver<>(
 				boskInfo,
@@ -843,7 +847,8 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				driverSettings,
 				bsonSerializer,
 				flushTimeout,
-				downstream
+				downstream,
+				formatId
 			);
 			case PandoFormat pandoFormat -> new PandoFormatDriver<>(
 				boskInfo,
@@ -852,7 +857,8 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				pandoFormat,
 				bsonSerializer,
 				flushTimeout,
-				downstream);
+				downstream,
+				formatId);
 		};
 	}
 

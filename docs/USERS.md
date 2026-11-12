@@ -942,7 +942,16 @@ You can include these in your encoder pattern as well, for example `%X{bosk.Mong
 - The _Sequoia_ format (the default) stores the entire bosk state in a single document in a single collection.
 - The _Pando_ format divides up the bosk state into multiple documents, to overcome the MongoDB limit of 16MB for a single document.
 
-The format of the database is described by a manifest document whose ID is `!Manifest`.
+The _format_ is the contract that determines how the collection's contents are to be interpreted:
+which format family is in use, and for Pando which graft points divide the state into documents.
+It is described by a manifest document whose ID is `!Manifest`, which is its system of record.
+Informally, the _layout_ is where the state sits: one document, or one document per grafted entry.
+A change of format usually changes the layout, though not every format change moves any particular document.
+
+Each manifest also records a _format id_ that identifies that particular instance of the format.
+Every state document carries the same value, so an update planned against a format that has since
+been refurbished away cannot be applied to documents from the new one.
+A refurbish that changes the format mints a new format id; one that leaves the format alone keeps the existing one.
 
 For Sequoia, the bosk state is stored in a single document within a single collection.
 The collection is named `boskCollection` by default, and can be renamed with `MongoDriverSettings.collection()`.
@@ -950,6 +959,7 @@ The document has these fields:
 
 - `_id`: this is always `boskDocument`
 - `state`: contains the entire bosk state tree
+- `formatId`: identifies the format instance that wrote this document; it matches the manifest
 - `epoch`: a UUID identifying this initialization of the collection
 - `incarnation`, `revision`: the document's revision number and incarnation
 - `diagnostics`: diagnostic attributes from the most recent update
@@ -963,7 +973,7 @@ The code will have the details, but some high-level points about the BSON format
 For Pando, the situation is similar, except that instead of having a single document with an `_id` of `boskDocument`,
 there are multiple documents with `_id` values that start with `|` (vertical bar)
 and that describe where the document fits within the overall BSON structure.
-Every one of those documents carries its own `incarnation` and `revision`.
+Every one of those documents carries the collection's `formatId` and its own `incarnation` and `revision`.
 The `incarnation` is a UUID identifying one lifetime of the document;
 re-creating a document gives it a fresh incarnation and resets its `revision` to 1.
 Only the topmost document changed by an update has its `revision` incremented:
@@ -976,6 +986,9 @@ If something has gone wrong and you need to do an emergency repair,
 `MongoDriver` will try to accommodate your changes, especially if you increment the `revision`
 number of the topmost document you changed.
 See `MongoDriverRecoveryTest` for some of the scenarios we've envisaged and tested.
+One change it will not accommodate is a state document whose `formatId` differs from the manifest's:
+that collection does not match the format it declares, so it is reported as invalid collection contents
+rather than loaded.
 
 ##### Format evolution
 
