@@ -4,7 +4,6 @@ import com.mongodb.MongoException;
 import com.mongodb.MongoOperationTimeoutException;
 import com.mongodb.TransactionOptions;
 import java.time.Duration;
-import java.util.Optional;
 import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +32,22 @@ import static works.bosk.drivers.mongo.internal.TransactionalUpdateOperation.Out
  * {@link MainDriver} replaces its format driver, it replaces this driver too,
  * so a retry always plans against the current format driver rather than
  * replaying an operation captured from a replaced one.
+ * <p>
+ * Three rules make this work, and they are why the format check never runs on
+ * the success path:
+ * <ol><li>
+ *     A write applies nothing if the format has changed, because every write
+ *     filter requires the format id.
+ * </li><li>
+ *     An update that applies nothing says so: an atomic operation reports it in
+ *     its {@link AtomicUpdateOperation.Result}, and a transactional operation
+ *     returns {@link TransactionalUpdateOperation.Outcome#ABORT} rather than
+ *     committing.
+ * </li><li>
+ *     An update that applies nothing gets a format check, and one that applies
+ *     something does not, because the write that matched proves the format was
+ *     right.
+ * </li></ol>
  */
 final class UpdateDriver implements BoskDriver {
 	private final FormatDriver<?> formatDriver;
@@ -98,9 +113,9 @@ final class UpdateDriver implements BoskDriver {
 	 */
 	private void runAtomic(AtomicUpdateOperation operation) {
 		try (var _ = collection.newSession()) {
-			Optional<TransactionalUpdateOperation> fallback;
+			AtomicUpdateOperation.Result result;
 			try {
-				fallback = operation.execute(collection);
+				result = operation.execute(collection);
 			} catch (MongoException e) {
 				throw disconnect(e);
 			}
@@ -108,8 +123,12 @@ final class UpdateDriver implements BoskDriver {
 			// transaction here means the format driver broke the contract and its
 			// writes would be silently rolled back when the session closes.
 			collection.requireNoTransaction();
-			if (fallback.isPresent()) {
-				runTransactionalInCurrentSession(fallback.get());
+			if (result.fallback().isPresent()) {
+				runTransactionalInCurrentSession(result.fallback().get());
+			} else if (!result.applied()) {
+				// The update applied nothing, which may be because the format
+				// changed underneath it.
+				formatDriver.requireFormatUnchanged();
 			}
 		} catch (FailedMongoClientSessionException e) {
 			throw disconnect(e);
@@ -133,6 +152,10 @@ final class UpdateDriver implements BoskDriver {
 		try {
 			collection.withTransaction(transactionOptions, () -> {
 				if (operation.execute(collection) == ABORT) {
+					// The operation applied nothing: either it had nothing to do,
+					// or it missed because the format changed. Only the format
+					// driver can tell those apart.
+					formatDriver.requireFormatUnchanged();
 					collection.abortTransaction();
 				}
 				return null;

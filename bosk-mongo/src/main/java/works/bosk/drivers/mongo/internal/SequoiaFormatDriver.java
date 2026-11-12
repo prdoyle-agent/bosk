@@ -76,46 +76,39 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 
 	@Override
 	public <T> UpdateOperation submitReplacement(Reference<T> target, T newValue) {
-		return atomic(_ -> {
-			replaceInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef, null, null);
-			return Optional.empty();
-		});
+		return atomic(_ -> AtomicUpdateOperation.Result.of(
+			replaceInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef, null, null)));
 	}
 
 	@Override
 	public <T> UpdateOperation submitConditionalCreation(Reference<T> target, T newValue) {
 		return atomic(_ -> {
-			if (createInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef)) {
+			boolean applied = createInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef);
+			if (applied) {
 				LOGGER.debug("| Object initialized");
 			} else {
 				LOGGER.debug("| No update");
 			}
-			return Optional.empty();
+			return AtomicUpdateOperation.Result.of(applied);
 		});
 	}
 
 	@Override
 	public <T> UpdateOperation submitDeletion(Reference<T> target) {
-		return atomic(_ -> {
-			deleteInDocument(target, rootRef, null, null);
-			return Optional.empty();
-		});
+		return atomic(_ -> AtomicUpdateOperation.Result.of(
+			deleteInDocument(target, rootRef, null, null)));
 	}
 
 	@Override
 	public <T> UpdateOperation submitConditionalReplacement(Reference<T> target, T newValue, Reference<Identifier> precondition, Identifier requiredValue) {
-		return atomic(_ -> {
-			replaceInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef, precondition, requiredValue);
-			return Optional.empty();
-		});
+		return atomic(_ -> AtomicUpdateOperation.Result.of(
+			replaceInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef, precondition, requiredValue)));
 	}
 
 	@Override
 	public <T> UpdateOperation submitConditionalDeletion(Reference<T> target, Reference<Identifier> precondition, Identifier requiredValue) {
-		return atomic(_ -> {
-			deleteInDocument(target, rootRef, precondition, requiredValue);
-			return Optional.empty();
-		});
+		return atomic(_ -> AtomicUpdateOperation.Result.of(
+			deleteInDocument(target, rootRef, precondition, requiredValue)));
 	}
 
 	private static AtomicUpdateOperation atomic(AtomicUpdateOperation operation) {
@@ -331,23 +324,16 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 		LOGGER.debug("| Filter: {}", filter);
 		UpdateResult result = collection.updateOne(filter, updateDoc);
 		LOGGER.debug("| Update result: {}", result);
-		// NOTE: This case can occur in a few situations:
-		// 1. A conditional update whose precondition failed
-		// 2. An update inside a nonexistent node
-		// 3. The bosk document has disappeared
+		// NOTE: A no-match is normal here: a conditional update whose precondition
+		// failed, or an update inside a node that doesn't exist, is a no-op.
 		//
-		// Differentiating these cases without transactions is complex,
-		// and the only benefit of the Sequoia format is its simplicity,
-		// so for now, we're opting not to handle this case.
+		// It can also mean the bosk document was replaced by a refurbish to
+		// another format, which is not a no-op at all.
 		//
-		// This means valid updates can be silently ignored during the window
-		// between when a refurbish operation deletes the bosk document and
-		// when the corresponding change event arrives. We are going to accept
-		// and document this risk for the time being, unless we can determine
-		// a sufficiently straightforward way to detect this situation.
-		//
-		// Therefore, when refurbishing from Sequoia to another format,
-		// the system should be quiescent or else updates may be lost.
+		// Sequoia can't tell these apart from the update result, so UpdateDriver
+		// asks the format driver to check the manifest whenever an update applies
+		// nothing; that check turns the refurbish case into a retry against the
+		// new format instead of a lost update.
 
 		requireAcknowledged(result, filter, updateDoc, "Update");
 		assert result.getMatchedCount() <= 1;

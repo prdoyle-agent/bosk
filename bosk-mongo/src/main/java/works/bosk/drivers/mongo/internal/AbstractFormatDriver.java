@@ -34,6 +34,8 @@ import works.bosk.drivers.mongo.status.StateStatus;
 import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.InvalidTypeException;
 
+import static com.mongodb.client.model.Projections.fields;
+import static com.mongodb.client.model.Projections.include;
 import static com.mongodb.client.model.changestream.OperationType.INSERT;
 import static com.mongodb.client.model.changestream.OperationType.REPLACE;
 import static java.util.Collections.newSetFromMap;
@@ -272,6 +274,40 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		if (updateDescription != null && updateDescription.getUpdatedFields().containsKey(DocumentFields.formatId.name())) {
 			throw new UnprocessableEventException("Update modifies the format id of " + documentIdOf(event).getValue(),
 				event.getOperationType());
+		}
+	}
+
+	/**
+	 * Verifies that the manifest still declares this driver's format instance.
+	 * <p>
+	 * {@link UpdateDriver} calls this when an update applied nothing, because a
+	 * write that matched nothing may have missed because the collection was
+	 * refurbished to another format rather than because the update had nothing to do.
+	 *
+	 * @throws FormatChangedDuringUpdateException if the format has changed
+	 */
+	@Override
+	public void requireFormatUnchanged() {
+		BsonString manifestFormatId = readManifestFormatId();
+		if (manifestFormatId == null || !manifestFormatId.getValue().equals(formatId.toString())) {
+			throw new FormatChangedDuringUpdateException("The database format changed while an update was in progress"
+				+ " (this driver: " + formatId + ", manifest: " + (manifestFormatId == null? "none": manifestFormatId.getValue()) + ")");
+		}
+	}
+
+	private @Nullable BsonString readManifestFormatId() {
+		try (var cursor = collection
+			.find(new BsonDocument("_id", MANIFEST_ID))
+			.projection(fields(include(DocumentFields.formatId.name())))
+			.limit(1)
+			.cursor()
+		) {
+			if (cursor.hasNext()) {
+				BsonValue value = cursor.next().get(DocumentFields.formatId.name());
+				return value instanceof BsonString s? s: null;
+			} else {
+				return null;
+			}
 		}
 	}
 

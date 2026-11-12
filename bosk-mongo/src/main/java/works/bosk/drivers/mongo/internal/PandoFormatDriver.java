@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
@@ -286,28 +287,34 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		}
 	}
 
-	private void doAtomicReplacement(PreparedReplacement prepared, @Nullable Reference<Identifier> precondition, @Nullable Identifier requiredValue) {
-		if (replaceInDocument(prepared.target(), prepared.value(), prepared.targetDocRef(), precondition, requiredValue)) {
+	private boolean doAtomicReplacement(PreparedReplacement prepared, @Nullable Reference<Identifier> precondition, @Nullable Identifier requiredValue) {
+		boolean applied = replaceInDocument(prepared.target(), prepared.value(), prepared.targetDocRef(), precondition, requiredValue);
+		if (applied) {
 			LOGGER.debug("| Replacement applied");
 		} else {
 			LOGGER.debug("| Replacement had no effect");
 		}
+		return applied;
 	}
 
-	private void doAtomicConditionalCreation(PreparedReplacement prepared) {
-		if (createInDocument(prepared.target(), prepared.value(), prepared.targetDocRef())) {
+	private boolean doAtomicConditionalCreation(PreparedReplacement prepared) {
+		boolean applied = createInDocument(prepared.target(), prepared.value(), prepared.targetDocRef());
+		if (applied) {
 			LOGGER.debug("| Object initialized");
 		} else {
 			LOGGER.debug("| No update");
 		}
+		return applied;
 	}
 
-	private void doAtomicDeletion(Reference<?> target, @Nullable Reference<Identifier> precondition, @Nullable Identifier requiredValue) {
-		if (deleteInDocument(target, deletionDocumentRef(target), precondition, requiredValue)) {
+	private boolean doAtomicDeletion(Reference<?> target, @Nullable Reference<Identifier> precondition, @Nullable Identifier requiredValue) {
+		boolean applied = deleteInDocument(target, deletionDocumentRef(target), precondition, requiredValue);
+		if (applied) {
 			LOGGER.debug("| Deletion applied");
 		} else {
 			LOGGER.debug("| Deletion had no effect");
 		}
+		return applied;
 	}
 
 	private Reference<?> deletionDocumentRef(Reference<?> target) {
@@ -324,15 +331,12 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		return operation;
 	}
 
-	private static AtomicUpdateOperation atomic(Runnable operation) {
-		return _ -> {
-			operation.run();
-			return Optional.empty();
-		};
+	private static AtomicUpdateOperation atomic(BooleanSupplier operation) {
+		return _ -> AtomicUpdateOperation.Result.of(operation.getAsBoolean());
 	}
 
 	private static AtomicUpdateOperation noOp() {
-		return _ -> Optional.empty();
+		return _ -> AtomicUpdateOperation.Result.of(false);
 	}
 
 	@Override
@@ -780,7 +784,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 * <p>
 	 * TODO: We could organize the Sequoia code in a similar manner if doReplacement and doDelete
 	 *  accepted filter arguments (which Pando simply wouldn't use).
-	 *  It's complicated by the fact that the zero-match case in Sequoia is highly ambiguous.
+	 *  Sequoia can't tell the zero-match cases apart from the write result alone,
+	 *  but {@link UpdateDriver} resolves them by checking the format whenever an
+	 *  update applies nothing.
 	 */
 	private Outcome doReplacement(PreparedReplacement prepared) {
 		Reference<?> target = prepared.target();
@@ -1082,16 +1088,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		UpdateResult result = collection.updateOne(filter, updateDoc);
 		LOGGER.debug("| Update result: {}", result);
 		requireAcknowledged(result, filter, updateDoc, "Update");
-		long matchedCount = result.getMatchedCount();
-		if (matchedCount == 0) {
-			LOGGER.debug("| -> No documents were updated; double-checking that the root document still exists");
-			try (var cursor = collection.find(documentFilter(rootRef)).limit(1).cursor()) {
-				if (!cursor.hasNext()) {
-					throw new IllegalStateException("Root document disappeared");
-				}
-			}
-		}
-		return matchedCount >= 1;
+		return result.getMatchedCount() >= 1;
 	}
 
 	/**
