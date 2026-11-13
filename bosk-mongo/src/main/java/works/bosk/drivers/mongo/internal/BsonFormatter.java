@@ -312,7 +312,7 @@ public class BsonFormatter {
 		state,
 
 		/**
-		 * The format id that the manifest recorded when this document was written.
+		 * The format id from the manifest at the time this document was created.
 		 * <p>
 		 * Every write includes it in its filter, so a write planned against a
 		 * format that has since been refurbished away matches nothing. A refurbish
