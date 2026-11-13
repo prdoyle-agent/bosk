@@ -10,7 +10,7 @@ import works.bosk.Identifier;
 import works.bosk.Reference;
 import works.bosk.StateTreeNode;
 import works.bosk.drivers.mongo.MongoDriver;
-import works.bosk.drivers.mongo.MongoDriverSettings;
+import works.bosk.drivers.mongo.MongoDriverSettings.DatabaseFormat;
 import works.bosk.drivers.mongo.status.MongoStatus;
 
 /**
@@ -145,10 +145,10 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	/**
 	 * @return the format this driver implements, as recorded in the manifest
 	 */
-	MongoDriverSettings.DatabaseFormat format();
+	DatabaseFormat format();
 
 	/**
-	 * @return the format instance this driver was built for, as recorded in the
+	 * @return the id of the format this driver was built for, as recorded in the
 	 * manifest and on every state document; a refurbish that changes the format
 	 * gives the replacement driver a different value
 	 */

@@ -959,7 +959,7 @@ The document has these fields:
 
 - `_id`: this is always `boskDocument`
 - `state`: contains the entire bosk state tree
-- `formatId`: identifies the format instance that wrote this document; it matches the manifest
+- `formatId`: the id of the format that wrote this document; it matches the manifest
 - `epoch`: a UUID identifying this initialization of the collection
 - `incarnation`, `revision`: the document's revision number and incarnation
 - `diagnostics`: diagnostic attributes from the most recent update

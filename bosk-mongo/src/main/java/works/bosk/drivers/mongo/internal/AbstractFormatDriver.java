@@ -236,8 +236,8 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	}
 
 	/**
-	 * Verifies that a loaded state document belongs to the format instance the
-	 * manifest declares.
+	 * Verifies that a loaded state document carries the format id the manifest
+	 * declares.
 	 *
 	 * @throws InvalidCollectionContentsException if it doesn't
 	 */
@@ -252,11 +252,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	}
 
 	/**
-	 * Verifies that a change event pertains to the format instance this driver
-	 * was built for. A state document from another format instance means the
-	 * database has been refurbished, so the driver must reload it.
+	 * Verifies that a change event carries this driver's format id. A document
+	 * with a different one means the database has been refurbished, so the driver
+	 * must reload it.
 	 *
-	 * @throws FormatChangedException if the event's document belongs to a different format instance
+	 * @throws FormatChangedException if the event's document has a different format id
 	 * @throws UnprocessableEventException if the event modifies the format id, which no valid update does
 	 */
 	protected void validateEventFormatId(ChangeStreamDocument<BsonDocument> event) throws FormatChangedException, UnprocessableEventException {
@@ -278,9 +278,9 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	}
 
 	/**
-	 * Verifies that the manifest still declares this driver's format instance.
+	 * Checks that the manifest's format id is still this driver's.
 	 * <p>
-	 * {@link UpdateDriver} calls this when an update applied nothing, because a
+	 * {@link UpdateDriver} calls this when an update changes nothing, because a
 	 * write that matched nothing may have missed because the collection was
 	 * refurbished to another format rather than because the update had nothing to do.
 	 *
