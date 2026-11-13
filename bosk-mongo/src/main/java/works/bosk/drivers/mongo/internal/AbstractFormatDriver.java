@@ -522,10 +522,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		BsonDocument fieldValues = new BsonDocument("_id", documentId);
 
 		fieldValues.put(DocumentFields.formatId.name(), new BsonString(formatId.toString()));
-		fieldValues.put(DocumentFields.state.name(), initialState);
 		fieldValues.put(DocumentFields.epoch.name(), epoch);
 		revision.putInto(fieldValues);
 		fieldValues.put(DocumentFields.diagnostics.name(), formatter.encodeDiagnostics(context.getAttributes()));
+		// The state goes last because it's the big field, and its size can change.
+		fieldValues.put(DocumentFields.state.name(), initialState);
 
 		return fieldValues;
 	}

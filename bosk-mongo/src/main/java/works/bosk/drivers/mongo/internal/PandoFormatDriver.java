@@ -922,9 +922,10 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		LOGGER.debug("| Creating document {}", target);
 		BsonDocument document = documentFilter(target).clone()
 			.append(DocumentFields.formatId.name(), new BsonString(formatId.toString()))
-			.append(DocumentFields.state.name(), value)
 			.append(DocumentFields.diagnostics.name(), formatter.encodeDiagnostics(context.getAttributes()));
 		RevisionTuple.newLifetime().putInto(document);
+		// The state goes last because it's the big field, and its size can change.
+		document.append(DocumentFields.state.name(), value);
 		doReplace(documentFilter(target), document);
 
 		// The container's stub is the transaction's topmost write.
