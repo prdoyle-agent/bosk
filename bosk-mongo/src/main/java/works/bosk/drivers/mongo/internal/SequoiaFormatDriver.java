@@ -38,6 +38,7 @@ import static com.mongodb.client.model.Projections.fields;
 import static com.mongodb.client.model.Projections.include;
 import static java.util.Objects.requireNonNull;
 import static works.bosk.drivers.mongo.MongoDriverSettings.DatabaseFormat.SEQUOIA;
+import static works.bosk.drivers.mongo.internal.AtomicUpdateOperation.Result;
 import static works.bosk.drivers.mongo.internal.BsonFormatter.referenceTo;
 
 /**
@@ -76,39 +77,47 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 
 	@Override
 	public <T> UpdateOperation submitReplacement(Reference<T> target, T newValue) {
-		return atomic(_ -> AtomicUpdateOperation.Result.of(
-			replaceInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef, null, null)));
+		return atomic(_ -> {
+			boolean changed = replaceInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef, null, null);
+			return changed? Result.changed(): Result.unchanged();
+		});
 	}
 
 	@Override
 	public <T> UpdateOperation submitConditionalCreation(Reference<T> target, T newValue) {
 		return atomic(_ -> {
-			boolean applied = createInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef);
-			if (applied) {
+			boolean changed = createInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef);
+			if (changed) {
 				LOGGER.debug("| Object initialized");
 			} else {
 				LOGGER.debug("| No update");
 			}
-			return AtomicUpdateOperation.Result.of(applied);
+			return changed? Result.changed(): Result.unchanged();
 		});
 	}
 
 	@Override
 	public <T> UpdateOperation submitDeletion(Reference<T> target) {
-		return atomic(_ -> AtomicUpdateOperation.Result.of(
-			deleteInDocument(target, rootRef, null, null)));
+		return atomic(_ -> {
+			boolean changed = deleteInDocument(target, rootRef, null, null);
+			return changed? Result.changed(): Result.unchanged();
+		});
 	}
 
 	@Override
 	public <T> UpdateOperation submitConditionalReplacement(Reference<T> target, T newValue, Reference<Identifier> precondition, Identifier requiredValue) {
-		return atomic(_ -> AtomicUpdateOperation.Result.of(
-			replaceInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef, precondition, requiredValue)));
+		return atomic(_ -> {
+			boolean changed = replaceInDocument(target, formatter.object2bsonValue(newValue, target.targetType()), rootRef, precondition, requiredValue);
+			return changed? Result.changed(): Result.unchanged();
+		});
 	}
 
 	@Override
 	public <T> UpdateOperation submitConditionalDeletion(Reference<T> target, Reference<Identifier> precondition, Identifier requiredValue) {
-		return atomic(_ -> AtomicUpdateOperation.Result.of(
-			deleteInDocument(target, rootRef, precondition, requiredValue)));
+		return atomic(_ -> {
+			boolean changed = deleteInDocument(target, rootRef, precondition, requiredValue);
+			return changed? Result.changed(): Result.unchanged();
+		});
 	}
 
 	private static AtomicUpdateOperation atomic(AtomicUpdateOperation operation) {

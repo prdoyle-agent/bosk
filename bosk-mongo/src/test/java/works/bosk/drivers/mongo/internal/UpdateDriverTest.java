@@ -18,7 +18,9 @@ import works.bosk.testing.drivers.state.TestEntity;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static works.bosk.drivers.mongo.internal.AtomicUpdateOperation.Result.changed;
 import static works.bosk.drivers.mongo.internal.AtomicUpdateOperation.Result.fallbackTo;
+import static works.bosk.drivers.mongo.internal.AtomicUpdateOperation.Result.unchanged;
 import static works.bosk.drivers.mongo.internal.TransactionalUpdateOperation.Outcome.ABORT;
 import static works.bosk.drivers.mongo.internal.TransactionalUpdateOperation.Outcome.COMMIT;
 
@@ -79,15 +81,15 @@ class UpdateDriverTest {
 	void atomicOperation_completesWithoutTransaction() {
 		driver.execute((AtomicUpdateOperation) collection -> {
 			collection.insertOne(new BsonDocument("_id", new BsonString("atomic")));
-			return AtomicUpdateOperation.Result.of(true);
+			return changed();
 		});
 		assertTrue(documentExists("atomic"));
 	}
 
 	@Test
-	void atomicOperationApplyingNothing_checksFormat() {
+	void atomicOperationChangingNothing_checksFormat() {
 		assertThrows(DisconnectedException.class,
-			() -> driver.execute((AtomicUpdateOperation) collection -> AtomicUpdateOperation.Result.of(false)));
+			() -> driver.execute((AtomicUpdateOperation) collection -> unchanged()));
 	}
 
 	@Test
@@ -114,7 +116,7 @@ class UpdateDriverTest {
 		assertThrows(IllegalStateException.class,
 			() -> driver.execute((AtomicUpdateOperation) collection -> {
 				collection.ensureTransactionStarted();
-				return AtomicUpdateOperation.Result.of(true);
+				return changed();
 			}));
 	}
 

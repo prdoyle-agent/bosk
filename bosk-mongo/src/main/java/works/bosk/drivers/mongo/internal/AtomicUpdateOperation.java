@@ -1,22 +1,20 @@
 package works.bosk.drivers.mongo.internal;
 
-import java.util.Optional;
-
 /**
  * An update that first attempts a single logical document write in a
  * retryable-write session.
  * <p>
- * The attempt reports whether it applied a write. An update that applies
+ * The attempt reports what it did in a {@link Result}. An update that changes
  * nothing is ambiguous: it may have had nothing to do, or it may have missed
  * because the database format changed underneath it. The driver needs to know,
  * so that it can ask the format driver to resolve that ambiguity before
- * reporting the update as a no-op; see {@link Result}.
+ * reporting the update as a no-op.
  * <p>
- * If the attempt applies no write and cannot complete without a transaction,
- * it also returns a {@link TransactionalUpdateOperation} that the driver runs
- * once, in a transaction, on the same session.
+ * If the attempt changes nothing and cannot complete without a transaction, it
+ * returns a {@link Result.Fallback} that the driver runs once, in a
+ * transaction, on the same session.
  * <p>
- * The operation must return a fallback only if the attempt applied no write.
+ * The operation must return a fallback only if the attempt changed nothing.
  * The fallback must re-check its conditions inside the transaction, because
  * another writer may change the database between the attempt and the fallback.
  * <p>
@@ -31,25 +29,33 @@ non-sealed interface AtomicUpdateOperation extends UpdateOperation {
 
 	/**
 	 * What an atomic attempt did.
-	 *
-	 * @param applied whether the attempt changed the database
-	 * @param fallback present if the attempt applied nothing and the update
-	 *                 needs a transaction to complete
 	 */
-	record Result(boolean applied, Optional<TransactionalUpdateOperation> fallback) {
+	sealed interface Result {
 		/**
-		 * The attempt is complete, and {@code applied} says whether it changed
-		 * anything.
+		 * The attempt changed the database.
 		 */
-		static Result of(boolean applied) {
-			return new Result(applied, Optional.empty());
+		static Result changed() {
+			return new Changed();
 		}
 
 		/**
-		 * The attempt applied nothing and needs the given transaction to finish.
+		 * The attempt left the database unchanged.
 		 */
-		static Result fallbackTo(TransactionalUpdateOperation fallback) {
-			return new Result(false, Optional.of(fallback));
+		static Result unchanged() {
+			return new Unchanged();
 		}
+
+		/**
+		 * The attempt changed nothing and needs the given transaction to finish.
+		 */
+		static Result fallbackTo(TransactionalUpdateOperation operation) {
+			return new Fallback(operation);
+		}
+
+		record Changed() implements Result { }
+
+		record Unchanged() implements Result { }
+
+		record Fallback(TransactionalUpdateOperation operation) implements Result { }
 	}
 }

@@ -36,15 +36,15 @@ import static works.bosk.drivers.mongo.internal.TransactionalUpdateOperation.Out
  * Three rules make this work, and they are why the format check never runs on
  * the success path:
  * <ol><li>
- *     A write applies nothing if the format has changed, because every write
+ *     A write changes nothing if the format has changed, because every write
  *     filter requires the format id.
  * </li><li>
- *     An update that applies nothing says so: an atomic operation reports it in
- *     its {@link AtomicUpdateOperation.Result}, and a transactional operation
- *     returns {@link TransactionalUpdateOperation.Outcome#ABORT} rather than
- *     committing.
+ *     An update that changes nothing says so: an atomic operation reports
+ *     {@link AtomicUpdateOperation.Result.Unchanged}, and a transactional
+ *     operation returns {@link TransactionalUpdateOperation.Outcome#ABORT}
+ *     rather than committing.
  * </li><li>
- *     An update that applies nothing gets a format check, and one that applies
+ *     An update that changes nothing gets a format check, and one that changes
  *     something does not, because the write that matched proves the format was
  *     right.
  * </li></ol>
@@ -123,12 +123,11 @@ final class UpdateDriver implements BoskDriver {
 			// transaction here means the format driver broke the contract and its
 			// writes would be silently rolled back when the session closes.
 			collection.requireNoTransaction();
-			if (result.fallback().isPresent()) {
-				runTransactionalInCurrentSession(result.fallback().get());
-			} else if (!result.applied()) {
-				// The update applied nothing, which may be because the format
-				// changed underneath it.
-				formatDriver.requireFormatUnchanged();
+			switch (result) {
+				// Changing something proves the format was right.
+				case AtomicUpdateOperation.Result.Changed _ -> { }
+				case AtomicUpdateOperation.Result.Unchanged _ -> formatDriver.requireFormatUnchanged();
+				case AtomicUpdateOperation.Result.Fallback fallback -> runTransactionalInCurrentSession(fallback.operation());
 			}
 		} catch (FailedMongoClientSessionException e) {
 			throw disconnect(e);

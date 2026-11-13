@@ -68,6 +68,7 @@ import static java.util.stream.Collectors.toList;
 import static org.bson.BsonBoolean.TRUE;
 import static works.bosk.Path.parseParameterized;
 import static works.bosk.drivers.mongo.MongoDriverSettings.OrphanDocumentMode.HASTY;
+import static works.bosk.drivers.mongo.internal.AtomicUpdateOperation.Result;
 import static works.bosk.drivers.mongo.internal.BsonFormatter.docBsonPath;
 import static works.bosk.drivers.mongo.internal.BsonFormatter.dottedFieldNameOf;
 import static works.bosk.drivers.mongo.internal.TransactionalUpdateOperation.Outcome.ABORT;
@@ -288,33 +289,33 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	}
 
 	private boolean doAtomicReplacement(PreparedReplacement prepared, @Nullable Reference<Identifier> precondition, @Nullable Identifier requiredValue) {
-		boolean applied = replaceInDocument(prepared.target(), prepared.value(), prepared.targetDocRef(), precondition, requiredValue);
-		if (applied) {
-			LOGGER.debug("| Replacement applied");
+		boolean changed = replaceInDocument(prepared.target(), prepared.value(), prepared.targetDocRef(), precondition, requiredValue);
+		if (changed) {
+			LOGGER.debug("| Replacement changed the document");
 		} else {
 			LOGGER.debug("| Replacement had no effect");
 		}
-		return applied;
+		return changed;
 	}
 
 	private boolean doAtomicConditionalCreation(PreparedReplacement prepared) {
-		boolean applied = createInDocument(prepared.target(), prepared.value(), prepared.targetDocRef());
-		if (applied) {
+		boolean changed = createInDocument(prepared.target(), prepared.value(), prepared.targetDocRef());
+		if (changed) {
 			LOGGER.debug("| Object initialized");
 		} else {
 			LOGGER.debug("| No update");
 		}
-		return applied;
+		return changed;
 	}
 
 	private boolean doAtomicDeletion(Reference<?> target, @Nullable Reference<Identifier> precondition, @Nullable Identifier requiredValue) {
-		boolean applied = deleteInDocument(target, deletionDocumentRef(target), precondition, requiredValue);
-		if (applied) {
-			LOGGER.debug("| Deletion applied");
+		boolean changed = deleteInDocument(target, deletionDocumentRef(target), precondition, requiredValue);
+		if (changed) {
+			LOGGER.debug("| Deletion changed the document");
 		} else {
 			LOGGER.debug("| Deletion had no effect");
 		}
-		return applied;
+		return changed;
 	}
 
 	private Reference<?> deletionDocumentRef(Reference<?> target) {
@@ -332,11 +333,11 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	}
 
 	private static AtomicUpdateOperation atomic(BooleanSupplier operation) {
-		return _ -> AtomicUpdateOperation.Result.of(operation.getAsBoolean());
+		return _ -> operation.getAsBoolean()? Result.changed(): Result.unchanged();
 	}
 
 	private static AtomicUpdateOperation noOp() {
-		return _ -> AtomicUpdateOperation.Result.of(false);
+		return _ -> Result.unchanged();
 	}
 
 	@Override
