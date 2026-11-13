@@ -79,7 +79,7 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	/**
 	 * Verifies that the database still has this driver's format.
 	 * <p>
-	 * {@link UpdateDriver} calls this whenever an update applied nothing.
+	 * {@link UpdateDriver} calls this whenever an update changes nothing.
 	 * A write that matched a document proves the format was right, because every
 	 * document carries the format id the write required in its filter. A write
 	 * that matched nothing proves nothing: it may have had nothing to do, or it

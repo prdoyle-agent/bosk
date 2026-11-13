@@ -151,7 +151,7 @@ final class UpdateDriver implements BoskDriver {
 		try {
 			collection.withTransaction(transactionOptions, () -> {
 				if (operation.execute(collection) == ABORT) {
-					// The operation applied nothing: either it had nothing to do,
+					// The operation changed nothing: either it had nothing to do,
 					// or it missed because the format changed. Only the format
 					// driver can tell those apart.
 					formatDriver.requireFormatUnchanged();

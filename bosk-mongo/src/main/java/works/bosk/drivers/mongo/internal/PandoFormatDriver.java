@@ -809,8 +809,8 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 				LOGGER.debug("| Skipping root pre-delete for {}: no sub-parts", target);
 			}
 			LOGGER.debug("| Update root document");
-			boolean applied = doUpdate(replacementDoc(target, value, rootRef), standardPreconditions(target, rootRef, documentFilter(rootRef)));
-			if (applied) {
+			boolean changed = doUpdate(replacementDoc(target, value, rootRef), standardPreconditions(target, rootRef, documentFilter(rootRef)));
+			if (changed) {
 				return COMMIT;
 			} else {
 				LOGGER.debug("| Replacement had no effect; aborting transaction");
@@ -828,9 +828,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			}
 			// This is the topmost write, so it carries the revision bump and the
 			// diagnostics. No other document is written.
-			boolean applied = doUpdate(replacementDoc(target, value, targetDocRef), standardPreconditions(target, targetDocRef, filter));
+			boolean changed = doUpdate(replacementDoc(target, value, targetDocRef), standardPreconditions(target, targetDocRef, filter));
 
-			if (applied) {
+			if (changed) {
 				return COMMIT;
 			} else {
 				LOGGER.debug("| Replacement had no effect; aborting transaction");
