@@ -71,9 +71,11 @@ public interface BoskDriver {
 
 	/**
 	 * Requests that the object referenced by <code>target</code> be deleted.
-	 * The object must be deletable; it must be an entry in a {@link Catalog}, {@link Listing},
-	 * or {@link SideTable}; or else it must be an {@link Optional} in which case
-	 * it will be changed to {@link Optional#empty()}.
+	 * The object must be {@link Reference#isDeletable() deletable}; it must be an
+	 * entry in a {@link Catalog}, {@link Listing}, or {@link SideTable}; or else it
+	 * must be an {@link Optional} in which case it will be changed to
+	 * {@link Optional#empty()}; or a {@link Phantom}, in which case this is a no-op.
+	 * The root reference and references inside a tagged-union case are not deletable.
 	 *
 	 * <p>
 	 * Changes will not be visible in the {@link ReadSession} in which this method
@@ -89,6 +91,9 @@ public interface BoskDriver {
 	 * Like {@link #submitDeletion(Reference)} but has no effect unless
 	 * <code>precondition.valueIfExists()</code> is equal to <code>requiredValue</code>
 	 * immediately before the deletion.  <code>requiredValue</code> must not be null.
+	 * <p>
+	 * A non-deletable target is rejected with {@link IllegalArgumentException}
+	 * regardless of the precondition.
 	 *
 	 * @see #submitDeletion(Reference)
 	 */
