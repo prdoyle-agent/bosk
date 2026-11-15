@@ -97,6 +97,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 
 	@Override
 	public <T> UpdateOperation submitDeletion(Reference<T> target) {
+		requireDeletable(target);
 		return atomic(() -> deleteInDocument(target, rootRef, null, null));
 	}
 
@@ -107,6 +108,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 
 	@Override
 	public <T> UpdateOperation submitConditionalDeletion(Reference<T> target, Reference<Identifier> precondition, Identifier requiredValue) {
+		requireDeletable(target);
 		return atomic(() -> deleteInDocument(target, rootRef, precondition, requiredValue));
 	}
 
