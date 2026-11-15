@@ -21,6 +21,13 @@ import works.bosk.Reference;
  */
 public interface Dereferencer {
 	/**
+	 * @return true if this path identifies something that
+	 * {@link #without(Object, Reference)} can remove, so a reference to it is
+	 * {@link Reference#isDeletable() deletable}
+	 */
+	boolean isDeletable();
+
+	/**
 	 * <em>Evolution note:</em>
 	 * Note that dereferencer throws if the entry is nonexistent.
 	 * This was intended to short-circuit the evaluation, but actually

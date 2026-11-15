@@ -468,6 +468,11 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		}
 
 		@Override
+		public boolean isDeletable(Path path) {
+			return pathCompiler.isDeletable(path);
+		}
+
+		@Override
 		public <U> Reference<U> then(Class<U> requestedClass, Path path) throws InvalidTypeException {
 			Type targetType;
 			try {
@@ -728,6 +733,11 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 		public Dereferencer dereferencer() {
 			return this.dereferencer;
 		}
+
+		@Override
+		public final boolean isDeletable() {
+			return dereferencer.isDeletable();
+		}
 	}
 
 	/**
@@ -744,9 +754,17 @@ abstract sealed class BoskBase<R extends StateTreeNode> permits Bosk {
 	 * It should throw {@link InvalidTypeException} at the time the Reference is created.
 	 */
 	private final class IndefiniteReference<T> extends ReferenceImpl<T> {
+		private final boolean deletable;
+
 		public IndefiniteReference(Path path, Type targetType) {
 			super(path, targetType);
 			assert path.numParameters() >= 1;
+			this.deletable = pathCompiler.isDeletable(path);
+		}
+
+		@Override
+		public final boolean isDeletable() {
+			return deletable;
 		}
 
 		@Override

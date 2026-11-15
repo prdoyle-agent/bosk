@@ -121,6 +121,18 @@ public final class PathCompiler {
 		return builderFor(path).targetType();
 	}
 
+	/**
+	 * @return true if a reference with the given {@code path} is deletable,
+	 * independent of whether the target exists
+	 */
+	public boolean isDeletable(Path path) {
+		try {
+			return builderFor(path).isDeletable();
+		} catch (InvalidTypeException e) {
+			return false;
+		}
+	}
+
 	private DereferencerBuilder builderFor(Path path) throws InvalidTypeException {
 		// We'd like to use computeIfAbsent for this, but we can't,
 		// because in some cases we need to add two entries to the map
@@ -374,6 +386,18 @@ public final class PathCompiler {
 		@Override
 		public Type targetType() {
 			return lastStep().targetType();
+		}
+
+		@Override
+		public boolean isDeletable() {
+			// A tagged-union case cannot be replaced, so nothing inside one can be
+			// deleted. A Phantom is never present, so nothing inside one exists.
+			for (Step step : steps.subList(0, steps.size() - 1)) {
+				if (step instanceof TaggedUnionCaseStep || step instanceof PhantomValueStep) {
+					return false;
+				}
+			}
+			return lastStep() instanceof DeletableStep;
 		}
 
 		//
@@ -811,6 +835,11 @@ public final class PathCompiler {
 	 */
 	private static final class RootDereferencer implements Dereferencer {
 		@Override
+		public boolean isDeletable() {
+			return false;
+		}
+
+		@Override
 		public Object get(Object source, Reference<?> ref) {
 			return source;
 		}
@@ -835,6 +864,11 @@ public final class PathCompiler {
 		@Override
 		public Path fullyParameterizedPath() {
 			return Path.empty();
+		}
+
+		@Override
+		public boolean isDeletable() {
+			return false;
 		}
 
 		@Override

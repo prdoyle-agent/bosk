@@ -42,6 +42,9 @@ abstract class SkeletonDereferencerBuilder implements DereferencerBuilder {
 	protected abstract void generate_without(CodeBuilder codeBuilder);
 
 	@Override
+	public abstract boolean isDeletable();
+
+	@Override
 	public Dereferencer buildInstance() {
 		return GeneratedClass.instantiate(className, DereferencerRuntime.class, parentClassLoader, sourceFileOrigin, currier, cb -> {
 			cb.withMethodBody("get", GeneratedClass.mtd(Object.class, Object.class, Reference.class), PUBLIC.mask(), codeBuilder -> {
@@ -60,6 +63,12 @@ abstract class SkeletonDereferencerBuilder implements DereferencerBuilder {
 				lineInfo(codeBuilder);
 				generate_without(codeBuilder);
 				codeBuilder.areturn();
+			});
+
+			cb.withMethodBody("isDeletable", GeneratedClass.mtd(boolean.class), PUBLIC.mask(), codeBuilder -> {
+				lineInfo(codeBuilder);
+				pushInt(codeBuilder, isDeletable() ? 1 : 0);
+				codeBuilder.ireturn();
 			});
 		});
 	}

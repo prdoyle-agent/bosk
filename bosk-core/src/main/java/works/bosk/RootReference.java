@@ -39,6 +39,13 @@ public sealed interface RootReference<R>
 	<T> T buildReferences(Class<T> refsClass) throws InvalidTypeException;
 
 	/**
+	 * @return true if a {@link Reference} with the given {@code path} is
+	 * {@link Reference#isDeletable() deletable}
+	 * @see Reference#isDeletable()
+	 */
+	boolean isDeletable(Path path);
+
+	/**
 	 * @return a Reference to the object at the given <code>path</code>. {@link Reference#targetType()} will return the actual type of the target object (which may or may not be <code>requestedClass</code>).
 	 * @throws InvalidTypeException if the {@link Reference#targetType() target type} of the resulting Reference does not conform to <code>requestedClass</code>.
 	 */

@@ -467,6 +467,11 @@ public class PathCompilerTest extends AbstractBoskTest {
 	@SuppressWarnings("unchecked")
 	private <V> Dereferencer dereferencer(Function<TestRoot, V> get, BiFunction<TestRoot, V, TestRoot> with, Function<TestRoot, TestRoot> without) {
 		return new Dereferencer() {
+			/**
+			 * Not used by these tests; the hand-written dereferencers don't model
+			 * deletability. Dedicated {@code isDeletable} tests cover it.
+			 */
+			@Override public boolean isDeletable() { return true; }
 			@Override public Object get(Object source, Reference<?> ref) throws NonexistentEntryException { return throwIfNull(get.apply((TestRoot) source)); }
 			@Override public Object with(Object source, Reference<?> ref, Object newValue) { return with.apply((TestRoot)source, (V)newValue); }
 			@Override public Object without(Object source, Reference<?> ref) { return without.apply((TestRoot)source); }
