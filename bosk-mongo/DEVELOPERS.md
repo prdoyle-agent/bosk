@@ -85,12 +85,10 @@ We can state this as a set of properties that a running `MongoDriver` is expecte
   not of constructing a new `Bosk`.
 
 One subtlety is worth calling out because it is easy to get wrong:
-a flush that cannot complete triggers a reconnect and reload,
-which is a strong form of recovery that can mask a problem
-a driver whose application never flushes must still detect on its own.
-Problems must also be detected asynchronously,
-by change stream processing or when the state is reloaded,
-so that a driver whose application never flushes still recovers.
+a flush that cannot complete triggers a reconnect and reload.
+That is a strong form of recovery, and it can mask a problem
+that a driver whose application never flushes must still detect on its own,
+by change stream processing or when the state is reloaded.
 
 A consequence for tests:
 the driver's behaviour when `flush()` is never called is the ordinary case, not an exotic one,
@@ -272,7 +270,7 @@ The logical-existence check for a cross-document precondition's entry is also no
 entry absent, the update does nothing, which is always safe; if it reports it present, a concurrent deletion
 can be treated as happening after the update, so locking the ancestor chain would buy nothing.
 
-#### `onEvent` and the submitted position
+#### `onEvent` and the submitted cluster time
 
 The third feature that distinguishes a `FormatDriver` from a `MongoDriver`
 is that `FormatDriver` is expected to respond to change stream events.
@@ -296,7 +294,7 @@ When `loadAllState` reads the database, it leaves the barrier unloaded;
 in-memory tree.
 This prevents a flush that is retrying across a reconnect from reporting success while the
 in-memory state is still stale.
-Each event whose changes are submitted advances the position, and `flush()` captures it, then probes the change
+Each event whose changes are submitted advances the cluster time, and `flush()` captures it, then probes the change
 stream for events after it and waits for the receiver to submit them.
 
 When the change stream is caught up, `ChangeReceiver` calls `onCaughtUp`.
@@ -334,7 +332,7 @@ Here is a summary of the responsibilities of `MainDriver`, `UpdateDriver`, and `
 - Describes updates as `AtomicUpdateOperation` or `TransactionalUpdateOperation`
 - Interacts with the downstream driver, aside from `initialRoot`
 - Implements `flush`
-- Publishes its submitted change-stream position, ignoring events a load has already reflected
+- Publishes its submitted cluster time, ignoring events a load has already reflected
 - Ignores events on unrelated documents within the bosk collection (like the manifest)
 - Processes updates to the manifest itself
 	- Throws `FormatChangedException` if the manifest describes a different format than the one loaded
@@ -373,7 +371,7 @@ that the load already reflects. Each load records the time of the snapshot it re
 and `onEvent` ignores events at or before that time. Replaying them would be at best
 wasted work, and at worst harmful: a pre-load event describes a state the load has
 already replaced. Applying it would move the in-memory state backwards from the snapshot,
-and would advance the submitted position past events the snapshot does not include.
+and would advance the submitted cluster time past events the snapshot does not include.
 
 This is why the load is a snapshot read rather than a transaction. A transaction is
 consistent too, but its operation time advances past the snapshot boundary, so it gives

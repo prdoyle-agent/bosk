@@ -11,7 +11,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicReference;
 import org.bson.BsonDocument;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonNull;
@@ -473,31 +472,32 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		// The probes read the latest committed state, so flush needs no session
 		// or transaction.
 		collection.requireNoTransaction();
-		awaitQuiescent(barrier.awaitSubmittedThrough());
+		long deadline = System.nanoTime() + flushTimeout.toNanos();
+		awaitQuiescent(barrier.awaitSubmittedThrough(deadline), deadline);
 		LOGGER.debug("| Flush downstream");
 		downstream.flush();
 	}
 
 	/**
-	 * Waits until the receiver has submitted everything at or before a position
+	 * Waits until the receiver has submitted everything at or before a cluster time
 	 * captured after the flush call.
 	 * <p>
-	 * Probes the change stream from the receiver's submitted position. If nothing
-	 * is pending, the receiver is caught up. Otherwise the loop races two finish
-	 * lines: an event after probe 2's start (the log is still growing), or probe 1
-	 * running dry (the log is quiescent). Either is a real event position that
-	 * covers everything submitted before the flush call.
+	 * Probes the change stream from the receiver's submitted cluster time. If
+	 * nothing is pending, the receiver is caught up. Otherwise the loop races two
+	 * finish lines: an event after probe 2's start (the log is still growing), or
+	 * probe 1 running dry (the log is quiescent). Either is a real event cluster
+	 * time that covers everything submitted before the flush call.
 	 * <p>
 	 * Both finish lines rest on writes being acknowledged under
 	 * {@link com.mongodb.WriteConcern#MAJORITY} and change streams exposing only
 	 * majority-committed changes: probe 2 is opened after the flush call, so any
 	 * write whose submit returned before the call is visible to probe 1 by then.
 	 * <p>
-	 * If the submitted position has aged out of the oplog, the probe fails and the
-	 * caller disconnects and reloads, which is the intended recovery. Clamping the
-	 * start point would skip events the flush needs.
+	 * If the submitted cluster time has aged out of the oplog, the probe fails and
+	 * the caller disconnects and reloads, which is the intended recovery. Clamping
+	 * the start point would skip events the flush needs.
 	 */
-	private void awaitQuiescent(BsonTimestamp submittedThrough) throws FlushFailureException, InterruptedException {
+	private void awaitQuiescent(BsonTimestamp submittedThrough, long deadlineNanos) throws FlushFailureException, InterruptedException {
 		MongoCollection<BsonDocument> raw = collection.rawCollection();
 		try {
 			try (var probe1 = raw.watch(List.of(
@@ -522,7 +522,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 					while (true) {
 						var marker = probe2.tryNext();
 						if (marker != null) {
-							barrier.awaitThrough(max(last, requireNonNull(marker.getClusterTime())));
+							barrier.awaitThrough(max(last, requireNonNull(marker.getClusterTime())), deadlineNanos);
 							return;
 						}
 						while (probe1.available() > 0) {
@@ -530,7 +530,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 						}
 						var event = probe1.tryNext();
 						if (event == null) {
-							barrier.awaitThrough(last);
+							barrier.awaitThrough(last, deadlineNanos);
 							return;
 						}
 						last = max(last, requireNonNull(event.getClusterTime()));

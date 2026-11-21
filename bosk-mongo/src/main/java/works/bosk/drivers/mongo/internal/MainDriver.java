@@ -18,7 +18,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -189,9 +188,9 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			timescaleMS = driverSettings.timescaleMS();
 			ClientSettings clients = ClientSettings.derive(clientSettings, driverSettings);
 
-			// A flush waits for the receiver to apply everything up to a position
-			// captured after the call. Normally that's just one event delivery,
-			// so one operation's worth of time is ample;
+			// A flush attempt has one flushTimeout budget, shared by the wait for
+			// the loaded state and the wait for the change stream. Normally that's
+			// just one event delivery, so one operation's worth of time is ample;
 			// a flush that failed during a disconnect and is retrying may also
 			// have to wait out a reconnect first.
 			// (The flush retries once, so it can take twice this long before
@@ -761,7 +760,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// merges by cluster time. S4 must confirm the sharded-cluster case.
 			BsonTimestamp submitted = driver.submittedThrough();
 			if (submitted != null && eventTime.compareTo(submitted) < 0) {
-				LOGGER.debug("Ignoring {} event at {}, before the driver's submitted position {}",
+				LOGGER.debug("Ignoring {} event at {}, before the driver's submitted cluster time {}",
 					event.getOperationType(), eventTime, submitted);
 				return;
 			}

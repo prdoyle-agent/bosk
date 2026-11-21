@@ -61,7 +61,7 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	default void onCaughtUp() throws UnprocessableEventException { }
 
 	/**
-	 * Records the position of the snapshot this driver loaded. The barrier
+	 * Records the cluster time of the snapshot this driver loaded. The barrier
 	 * remains unloaded until {@link #onHasBeenApplied} is called.
 	 */
 	void installBarrier(BsonTimestamp loadTime);
@@ -139,7 +139,7 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * <em>Maintenance note:</em> This method's contract is pretty weird,
 	 * especially with its side effect. It's a struggle to make a clean separation
 	 * between the format driver and the main driver, and this particular compromise
-	 * was a consequence of encapsulating the submitted-position tracking logic inside the format driver.
+	 * was a consequence of encapsulating the submitted-cluster-time tracking inside the format driver.
 	 * Hopefully some day we can arrive at a cleaner interface.
 	 * In the meantime, we've tried to hint at the significance by
 	 * calling this operation "load" instead of just "read".

@@ -14,11 +14,11 @@ import static java.lang.System.identityHashCode;
 /**
  * Tracks the cluster time through which this driver has submitted change events,
  * and lets {@link AbstractFormatDriver#flush() flush} wait for the receiver to
- * pass a given position.
+ * reach a given cluster time.
  * <p>
- * The receiver publishes a position only after it has submitted the changes for
- * the event at that position. An event that needs nothing submitted is
- * trivially submitted through. For a transaction, that means the position of
+ * The receiver publishes a cluster time only after it has submitted the changes
+ * for the event at that cluster time. An event that needs nothing submitted is
+ * trivially submitted through. For a transaction, that means the cluster time of
  * the final event, once the whole tree's changes have been submitted.
  *
  * @see <a href="https://github.com/boskworks/bosk/issues/567">issue #567</a>
@@ -41,7 +41,7 @@ class FlushBarrier {
 	}
 
 	/**
-	 * Records the position of the snapshot this driver is loading.
+	 * Records the cluster time of the snapshot this driver is loading.
 	 * {@link #awaitSubmittedThrough} blocks until {@link #onHasBeenApplied}
 	 * promotes it, so a flush cannot mistake a loaded-but-not-yet-applied
 	 * snapshot for an applied one.
@@ -89,7 +89,7 @@ class FlushBarrier {
 
 	/**
 	 * Records that the receiver has submitted every event at or before
-	 * {@code submittedThrough}, waking any flush waiting for such a position.
+	 * {@code submittedThrough}, waking any flush waiting for such a cluster time.
 	 * This assumes the change stream delivers events in non-decreasing cluster-time
 	 * order, so nothing older can still arrive.
 	 */
@@ -97,7 +97,7 @@ class FlushBarrier {
 		lock.lock();
 		try {
 			if (closed) {
-				LOGGER.debug("Closed FlushBarrier ignoring position {} [{}]", submittedThrough, identityHashCode(this));
+				LOGGER.debug("Closed FlushBarrier ignoring cluster time {} [{}]", submittedThrough, identityHashCode(this));
 				return;
 			}
 			if (this.submittedThrough == null || submittedThrough.compareTo(this.submittedThrough) > 0) {
@@ -111,7 +111,7 @@ class FlushBarrier {
 	}
 
 	/**
-	 * @return the position through which the receiver has submitted events, or null
+	 * @return the cluster time through which the receiver has submitted events, or null
 	 * if the loaded state has not been applied yet
 	 */
 	@Nullable BsonTimestamp submittedThrough() {
@@ -125,15 +125,21 @@ class FlushBarrier {
 
 	/**
 	 * Waits until the loaded snapshot has been applied, then returns the
-	 * position through which the receiver has submitted events.
+	 * cluster time through which the receiver has submitted events.
 	 */
 	BsonTimestamp awaitSubmittedThrough() throws InterruptedException, FlushTimeoutException {
-		long deadline = System.nanoTime() + flushTimeout.toNanos();
+		return awaitSubmittedThrough(deadlineFromNow());
+	}
+
+	/**
+	 * Waits until the loaded state has been applied, using the caller's deadline.
+	 */
+	BsonTimestamp awaitSubmittedThrough(long deadlineNanos) throws InterruptedException, FlushTimeoutException {
 		lock.lock();
 		try {
 			while (!loaded || submittedThrough == null) {
 				throwIfClosed();
-				awaitUntil(deadline, "the loaded state to be applied");
+				awaitUntil(deadlineNanos, "the loaded state to be applied");
 			}
 			return submittedThrough;
 		} finally {
@@ -145,17 +151,28 @@ class FlushBarrier {
 	 * Waits until the receiver has submitted every event at or before {@code target}.
 	 */
 	void awaitThrough(BsonTimestamp target) throws InterruptedException, FlushTimeoutException {
-		long deadline = System.nanoTime() + flushTimeout.toNanos();
+		awaitThrough(target, deadlineFromNow());
+	}
+
+	/**
+	 * Waits until the receiver has submitted every event at or before {@code target},
+	 * using the caller's deadline.
+	 */
+	void awaitThrough(BsonTimestamp target, long deadlineNanos) throws InterruptedException, FlushTimeoutException {
 		lock.lock();
 		try {
 			while (submittedThrough == null || submittedThrough.compareTo(target) < 0) {
 				throwIfClosed();
-				awaitUntil(deadline, "submitted cluster time " + target + " (seen: " + submittedThrough + ")");
+				awaitUntil(deadlineNanos, "submitted cluster time " + target + " (seen: " + submittedThrough + ")");
 			}
-			LOGGER.debug("Position {} is satisfied by {} [{}]", target, submittedThrough, identityHashCode(this));
+			LOGGER.debug("Cluster time {} is satisfied by {} [{}]", target, submittedThrough, identityHashCode(this));
 		} finally {
 			lock.unlock();
 		}
+	}
+
+	private long deadlineFromNow() {
+		return System.nanoTime() + flushTimeout.toNanos();
 	}
 
 	private void awaitUntil(long deadline, String description) throws InterruptedException, FlushTimeoutException {
