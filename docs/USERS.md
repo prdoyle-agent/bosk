@@ -974,8 +974,7 @@ The document has these fields:
 - `_id`: always `boskDocument`
 - `state`: the entire bosk state tree
 - `epoch`: copied from the manifest when the document is written; a refurbish that changes the format rewrites it
-- `incarnation`: a UUID that changes when the document is re-created (see [Version fields](#version-fields))
-- `revision`: incremented by every update that writes the document (see [Version fields](#version-fields))
+- `writeId`: a fresh marker written by the update that stores the document; see [Metadata fields](#metadata-fields)
 - `diagnostics`: diagnostic attributes from the most recent update
 
 Sequoia's `_id` is deliberately different from Pando's document IDs,
@@ -990,57 +989,50 @@ The code will have the details, but some high-level points about the BSON format
 For Pando, the situation is similar, except that instead of having a single document with an `_id` of `boskDocument`,
 there are multiple documents with `_id` values that start with `|` (vertical bar)
 and that describe where the document fits within the overall BSON structure.
-Every one of those documents carries the collection's `epoch` and its own `incarnation` and `revision`.
-Only the topmost document changed by an update has its `revision` incremented:
-that is, the shallowest document whose `state` changes.
+Every one of those documents carries the collection's `epoch`.
+Every write that stores state gives the written document a fresh `writeId`,
+including each sub-part document, even when its state is unchanged:
+an identical replacement produces no change event,
+and the receiver needs the full document of every sub-part to assemble the replaced state.
+The topmost document changed by an update — the shallowest document whose `state` changes —
+is the one whose `writeId` marks the transaction's final change event.
 Updates to different parts of the tree therefore write different documents and do not conflict
 on a shared document.
 
 `MongoDriver` is designed to tolerate some amount of manual intervention in the database by an operator.
 If something has gone wrong and you need to do an emergency repair,
-`MongoDriver` will try to accommodate your changes, especially if you increment the `revision`
-number of the topmost document you changed.
+`MongoDriver` will try to accommodate your changes.
 See `MongoDriverRecoveryTest` for some of the scenarios we've envisaged and tested.
 It cannot, though, accommodate invalid collection contents.
 For example, a state document whose `epoch` disagrees with the manifest's makes the collection invalid,
 because the document was written in a different epoch than the manifest declares.
 `MongoDriver` reports the problem rather than loading the collection.
 
-##### Version fields
+##### Metadata fields
 
-State documents carry three values that are easy to confuse.
-One belongs to the whole collection:
-the `epoch` is minted when the collection is initialized
-or refurbished into another format,
-and preserved by a refurbish that keeps the format.
-The other two belong to a single document:
-the `incarnation` is set when the document is created,
-and the `revision` is incremented every time the document changes.
+State documents carry three markers that are easy to confuse:
 
-All three are used for flushes, which wait for a change to reach the in-memory state:
-`epoch` tells the flush which collection instance it is waiting in,
-`incarnation` which lifetime of the document, and `revision` which change to it.
-
-- `epoch`: used for flushes and for updates.
-  Detects when the collection has been re-created or refurbished to a different format,
-  either of which makes the revision numbers a flush previously read unreliable.
-  If a flush detects that the epoch has changed,
-  that triggers a disconnect and reconnect, so the driver reloads from the new collection.
+- `epoch`: belongs to the whole collection.
+  It is minted when the collection is initialized or refurbished into another format,
+  and preserved by a refurbish that keeps the format.
+  It detects when the collection has been re-created or refurbished.
   For updates, if an update didn't match any documents and the manifest's epoch has changed,
   the driver disconnects and retries the update against the new format.
-- `incarnation`: used for flushes, alongside the revision.
-  Detects when a document has been deleted and re-created,
-  which gives it a new incarnation and resets its revision to 1,
-  making the old revision numbers incomparable with the new ones.
-  A flush treats a different incarnation as already satisfied,
-  because the target belongs to a superseded lifetime,
-  and otherwise waits for the revision to catch up within the same lifetime.
-- `revision`: used for flushes, and to recognise change events the driver has already applied.
-  Each update increments the revision of the topmost document it writes,
-  so a document's revision counts the updates that wrote it.
-  A flush waits for each document's revision to reach the value it read,
-  ancestors before descendants,
-  so updates to unrelated graft points do not hold each other up.
+- `lockId`: a write-intent token.
+  A transaction that reads a document to decide whether to write elsewhere sets a fresh ObjectId,
+  so a concurrent writer either waits for the transaction or forces it to retry.
+  Its value is never interpreted, and change events that change only this field are ignored.
+- `writeId`: a fresh ObjectId written whenever a state document is stored,
+  including each sub-part document, so the write is visible in the change stream
+  even when the stored state is unchanged.
+  On the topmost document of an update it also marks the transaction's final change event.
+  It is not a version: its value is never read or compared.
+  It must be fresh every time because MongoDB reports only fields whose value changed,
+  and a write that changes nothing produces no change event.
+
+A flush does not read these fields.
+It captures the receiver's applied cluster time and probes the change stream
+for anything after that position.
 
 ##### Format evolution
 

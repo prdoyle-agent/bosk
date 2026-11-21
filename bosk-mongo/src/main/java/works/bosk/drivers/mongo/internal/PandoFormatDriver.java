@@ -14,9 +14,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -24,13 +22,13 @@ import java.util.regex.Pattern;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
 import org.bson.BsonInt64;
-import org.bson.BsonInvalidOperationException;
 import org.bson.BsonNull;
 import org.bson.BsonObjectId;
 import org.bson.BsonString;
 import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.bson.conversions.Bson;
+import org.bson.types.ObjectId;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -264,6 +262,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			subParts = List.copyOf(allParts.subList(0, allParts.size() - 1));
 			// `value` has now been stubbed-out to match the sub-parts
 		}
+		if (LOGGER.isDebugEnabled() && !subParts.isEmpty()) {
+			LOGGER.debug("Prepared replacement of {} with sub-parts {}", target, subPartIds(subParts));
+		}
 		return new PreparedReplacement(target, targetDocumentRef(target), value, subParts);
 	}
 
@@ -297,7 +298,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		 * with no sub-parts is one write, and one that scatters is not.
 		 * <p>
 		 * In these conditions one database write updates the target document's
-		 * state, revision, and diagnostics together.
+		 * state, writeId, and diagnostics together.
 		 */
 		boolean isSingleDocument() {
 			return !hasSubParts() && !isGraftPointEntry();
@@ -356,7 +357,6 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	BsonStateAndMetadata readBsonStateAndMetadata() throws InvalidCollectionContentsException {
 		BsonStateAndMetadata bsm = null;
 		List<BsonDocument> partsBuffer = new ArrayList<>();
-		Map<BsonString, RevisionTuple> revisions = new HashMap<>();
 		try (DocCursor cursor = collection
 			.find(regex("_id", "^[|]"))
 			.sort(new BsonDocument("_id", new BsonInt32(-1))) // Root doc last
@@ -366,8 +366,6 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 				BsonDocument lastPart = cursor.next();
 				validateEpoch(lastPart);
 				BsonString id = lastPart.getString("_id");
-				RevisionTuple revision = revisionOf(lastPart);
-				revisions.put(id, revision);
 				fieldTracker.seed(id, lastPart);
 				partsBuffer.add(lastPart);
 				// The root document sorts last by _id.
@@ -377,10 +375,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 					// Pull what we need from the parts before gather() mutates them
 					BsonDocument state = gather(partsBuffer); // mutates partsBuffer!
 
-					bsm = new BsonStateAndMetadata(
-						state,
-						Map.copyOf(revisions)
-					);
+					bsm = new BsonStateAndMetadata(state);
 
 					// For historical reasons, this code is written as though there may be multiple independent
 					// state trees. This style is still valid even though there's now only one state tree,
@@ -405,15 +400,6 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		return bsm;
 	}
 
-	private RevisionTuple revisionOf(BsonDocument document) throws InvalidCollectionContentsException {
-		try {
-			return RevisionTuple.from(document);
-		} catch (BsonInvalidOperationException e) {
-			throw new InvalidCollectionContentsException(format,
-				"State document has malformed revision fields: " + document.getString("_id"), e);
-		}
-	}
-
 	/**
 	 * For efficiency, this modifies <code>partsList</code> in-place.
 	 */
@@ -428,20 +414,15 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	@Override
 	public void writeAllState(StateAndMetadata<R> priorContents) {
 		BsonValue initialState = formatter.object2bsonValue(priorContents.state(), rootRef.targetType());
-		RevisionTuple rootRevision = RevisionTuple.nextAfter(
-			priorContents.documentRevisions().get(ROOT_DOCUMENT_ID));
 
 		LOGGER.debug("** Initial upsert");
-		writeAllState(initialState, rootRevision);
+		writeAllState(initialState);
 
 		// The local state will be up to date with no need to process a change stream event.
 		barrier.onHasBeenApplied();
 	}
 
-	private void writeAllState(
-		BsonValue initialState,
-		RevisionTuple newRevision
-	) {
+	private void writeAllState(BsonValue initialState) {
 		// The diagnostic attributes come from the current thread.
 		// Note: the manifest is written by MainDriver, so the caller must have started
 		// a transaction that makes these state document writes and the manifest write atomic.
@@ -450,7 +431,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			writeSubParts(allParts.subList(0, allParts.size() - 1));
 			// initialState has now been stubbed-out where the sub-parts were written
 		}
-		BsonDocument rootDocument = initialDocument(initialState, newRevision, ROOT_DOCUMENT_ID);
+		BsonDocument rootDocument = initialDocument(initialState, ROOT_DOCUMENT_ID);
 		fieldTracker.seed(ROOT_DOCUMENT_ID, rootDocument);
 		BsonDocument update = new BsonDocument("$set", rootDocument);
 		BsonDocument filter = rootDocumentsFilter();
@@ -521,20 +502,23 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	}
 
 	/**
-	 * The final event of a transaction is the topmost document's revision bump.
+	 * The final event of a transaction is the topmost document's write.
 	 * <p>
-	 * For an {@code UPDATE}, that means the update includes the revision field.
-	 * Only the topmost write bumps a revision, and the topmost document always
-	 * already exists, so a normal transaction's final event is an {@code UPDATE}.
+	 * For an {@code UPDATE}, that means the update includes the {@code writeId}
+	 * field. Only the topmost write updates a document: preparatory writes such
+	 * as pre-deletion change nothing else, and sub-part writes are {@code REPLACE}s.
+	 * The topmost document always already exists, so a normal transaction's final
+	 * event is an {@code UPDATE}.
 	 * <p>
 	 * The exception is root initialization (and refurbish), which may insert the
-	 * root document. Sub-document {@code INSERT}s also carry revisions, because
-	 * every document has them, so they must not be mistaken for the final event.
-	 * That is why an {@code INSERT} or {@code REPLACE} is final only for the root.
+	 * root document. A sub-part write is an {@code INSERT} or {@code REPLACE} even
+	 * though it sets {@code writeId}, so it must not be mistaken for the final
+	 * event. That is why an {@code INSERT} or {@code REPLACE} is final only for
+	 * the root.
 	 */
 	private boolean isFinalEventOfTree(ChangeStreamDocument<BsonDocument> event) {
 		return switch (event.getOperationType()) {
-			case UPDATE -> updateEventHasField(event, DocumentFields.revision);
+			case UPDATE -> updateEventHasField(event, DocumentFields.writeId);
 			case INSERT, REPLACE, DELETE -> isRootDocumentEvent(event);
 			default -> false;
 		};
@@ -586,13 +570,17 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			.filter(Objects::nonNull)
 			.max(BsonTimestamp::compareTo)
 			.orElse(null);
-		// In the per-document revision design, the final event is always the
-		// topmost event: the write that changed the shallowest document's state
-		// also bumped its revision. (Initialization is the same: the root write
-		// carries both the state and the revision.)
+		// The final event is always the topmost event: the write that changed
+		// the shallowest document's state. (Initialization is the same: the root
+		// write carries both the state and the writeId.)
 		ChangeStreamDocument<BsonDocument> topmostEvent = treeEvents.getLast();
 		List<ChangeStreamDocument<BsonDocument>> priorEvents = treeEvents.subList(0, treeEvents.size() - 1);
 		BsonString docId = documentIdOf(topmostEvent);
+		if (LOGGER.isDebugEnabled()) {
+			LOGGER.debug("Event tree: topmost {}; prior events {}",
+				docId.getValue(),
+				priorEvents.stream().map(e -> documentIdOf(e).getValue()).toList());
+		}
 		MapValue<String> diagnosticAttributes = diagnosticAttributesFor(docId);
 
 		try (
@@ -758,7 +746,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 * <p>
 	 * A replacement that has sub-parts writes those sub-parts as separate
 	 * documents, then sets the target field to a stub in the topmost document.
-	 * The topmost document's update carries the revision bump that makes the
+	 * The topmost document's update carries the {@code writeId} that makes the
 	 * transaction's final event identifiable.
 	 * <p>
 	 * Before setting the field, we pre-delete it: we unset it.
@@ -824,8 +812,8 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			} else {
 				LOGGER.debug("| Skipping pre-delete for {}: no sub-parts", target);
 			}
-			// This is the topmost write, so it carries the revision bump and the
-			// diagnostics. No other document is written.
+			// This is the topmost write, so it carries the writeId and the
+			// diagnostics. No other document is written here.
 			boolean changed = doUpdate(replacementDoc(target, value, targetDocRef), standardPreconditions(target, targetDocRef, filter));
 
 			if (changed) {
@@ -845,15 +833,13 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 * <p>
 	 * Otherwise, if the container has a stub for the entry, the entry already
 	 * exists, and the replacement is an update of the entry's own document: it
-	 * keeps the document's incarnation, bumps its revision, and leaves the
-	 * container untouched. The entry's document is then the topmost document of
-	 * the transaction.
+	 * refreshes the document's writeId and leaves the container untouched. The
+	 * entry's document is then the topmost document of the transaction.
 	 * <p>
-	 * Otherwise, the entry is being created. Its document is written with a fresh
-	 * lifetime, and the container's stub is added as the transaction's topmost
-	 * write. That applies also when a deleted entry's document is still present as
-	 * an orphan, so the presence of the document alone does not mean the entry
-	 * exists.
+	 * Otherwise, the entry is being created. Its document is replaced, and the
+	 * container's stub is added as the transaction's topmost write. That applies
+	 * also when a deleted entry's document is still present as an orphan, so the
+	 * presence of the document alone does not mean the entry exists.
 	 * <p>
 	 * The sub-parts are written only after the container check succeeds, so a
 	 * replacement into a deleted subtree performs no writes at all.
@@ -926,8 +912,10 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		LOGGER.debug("| Creating document {}", target);
 		BsonDocument document = documentFilter(target).clone()
 			.append(DocumentFields.epoch.name(), new BsonString(epoch.toString()))
+			// Written with a replace, so not the final event, but it needs a fresh
+			// writeId so an identical replacement of an orphan document is visible.
+			.append(DocumentFields.writeId.name(), new BsonObjectId(new ObjectId()))
 			.append(DocumentFields.diagnostics.name(), formatter.encodeDiagnostics(context.getAttributes()));
-		RevisionTuple.newLifetime().putInto(document);
 		// The state goes last because it's the big field, and its size can change.
 		document.append(DocumentFields.state.name(), value);
 		doReplace(documentFilter(target), document);
@@ -960,8 +948,8 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			LOGGER.debug("| Move up to enclosing topmost reference {}", topmostRef);
 		}
 
-		// The deletion is the topmost write: it unsets the field and bumps the
-		// topmost document's revision. No other document is written.
+		// The deletion is the topmost write: it unsets the field and sets the
+		// topmost document's writeId. No other document is written.
 		if (doUpdate(deletionDoc(target, topmostRef), standardPreconditions(target, topmostRef, documentFilter(topmostRef)))) {
 			return COMMIT;
 		} else {
@@ -1054,7 +1042,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 
 	private <T> void preDelete(Reference<T> target, Reference<?> startingRef, BsonDocument filter, String key, BsonDocument update) {
 		LOGGER.debug("| Pre-delete field {} in {}", key, startingRef);
-		// Important: don't bump the revision field because that's how we identify the last event in a transaction
+		// Important: don't set writeId because that's how we identify the last event in a transaction
 		doUpdate(update, standardPreconditions(target, startingRef, filter));
 	}
 
@@ -1091,6 +1079,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 * for each updated field.
 	 */
 	private void replaceUpdatedFields(Reference<?> topmostRef, @Nullable BsonDocument updatedFields, List<BsonDocument> subParts, OperationType operationType) throws UnprocessableEventException {
+		LOGGER.trace("| Updated fields: {}", updatedFields);
 		if (updatedFields != null) {
 			boolean alreadyUsedSubparts = false;
 			for (Entry<String, BsonValue> entry : updatedFields.entrySet()) {
@@ -1112,7 +1101,10 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 
 					BsonValue replacementValue = entry.getValue();
 					if (replacementValue instanceof BsonDocument) {
-						LOGGER.debug("Replacement value is a document; gather along with {} subparts", subParts.size());
+						if (LOGGER.isDebugEnabled()) {
+							LOGGER.debug("Replacement value for {} is a document; gathering with sub-parts {}",
+								ref, subPartIds(subParts));
+						}
 						// Sub-part document IDs are absolute BSON paths, so the
 						// synthetic part for the replaced value must be absolute too.
 						String partID = docBsonPath(ref, rootRef);
@@ -1205,14 +1197,19 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 * Writes the sub-part documents produced by {@link #scatter}.
 	 */
 	private void writeSubParts(List<BsonDocument> subParts) {
-		LOGGER.debug("Document has {} sub-parts", subParts.size());
+		if (LOGGER.isDebugEnabled()) {
+			LOGGER.debug("Writing {} sub-parts: {}", subParts.size(), subPartIds(subParts));
+		}
 		for (BsonDocument part: subParts) {
 			// scatter() already prepended idPrefix to the _id; don't prepend it again
 			BsonString id = part.getString("_id");
 			BsonDocument filter = new BsonDocument("_id", id);
-			RevisionTuple newRevision = RevisionTuple.newLifetime();
-			newRevision.putInto(part);
 			part.put(DocumentFields.epoch.name(), new BsonString(epoch.toString()));
+			// A fresh writeId makes the write observable even when the part's
+			// state is unchanged. The receiver needs the full document of every
+			// part to assemble the replaced state; an identical replacement
+			// would otherwise not appear in the change stream at all.
+			part.put(DocumentFields.writeId.name(), new BsonObjectId(new ObjectId()));
 			// We _must_ get the precise full document for sub-parts in the event
 			// stream, or we can't form the whole. Both an INSERT (when the part is
 			// absent) and a REPLACE (when it already exists) carry it, so one
@@ -1222,6 +1219,12 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			UpdateResult result = collection.replaceOne(filter, part, new ReplaceOptions().upsert(true));
 			LOGGER.debug("| Upsert result: {}", result);
 		}
+	}
+
+	private static List<String> subPartIds(List<BsonDocument> subParts) {
+		return subParts.stream()
+			.map(part -> part.getString(DocumentFields._id.name()).getValue())
+			.toList();
 	}
 
 	@Override
