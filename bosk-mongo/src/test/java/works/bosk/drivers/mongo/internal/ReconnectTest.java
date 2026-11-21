@@ -12,7 +12,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.bson.BsonDocument;
-import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -632,7 +631,7 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 			});
 			flusher.start();
 
-			// Give the flush a moment to block on the flush lock, then interrupt it
+			// Give the flush a moment to block in the flush barrier, then interrupt it
 			Thread.sleep(2 * SHORT_TIMESCALE);
 			flusher.interrupt();
 
@@ -677,10 +676,10 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		//          await(driversChanged)
 		//   countDown(proceedWithReconnect)
 		//                                 onConnectionSucceeded
-		//                                   loadAllState (seeds the flush lock)
+		//                                   loadAllState (reads the snapshot)
 		//                                   publishFormatDriver (wakes the flush)
-		//     (flush retries, reads the    downstream.submitReplacement
-		//      fresh revision, and must     reconnectGate.signal()
+		//     (flush retries against the   downstream.submitReplacement
+		//      new driver, and must        reconnectGate.signal()
 		//      block awaiting it)           reconnectGate.awaitRelease
 		//   await(reconnectGate)
 		//   assert flush is blocked
@@ -790,7 +789,6 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 				.updateOne(
 					rootDocumentsFilter(),
 					new BsonDocument("$set", new BsonDocument("state.string", new BsonString("fresh after reconnect")))
-						.append("$inc", new BsonDocument("revision", new BsonInt64(1)))
 				);
 
 			LOGGER.debug("Start a flush that will fail while disconnected and retry after the reconnect");

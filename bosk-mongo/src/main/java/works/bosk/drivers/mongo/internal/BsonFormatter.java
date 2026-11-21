@@ -331,35 +331,6 @@ public class BsonFormatter {
 		epoch,
 
 		/**
-		 * A UUID identifying one lifetime of this document's
-		 * {@link #revision revision} counter.
-		 *
-		 * <p>
-		 * A new value is generated whenever the document is created, and again
-		 * whenever it is re-created, at which time the revision counter resets to
-		 * 1. Because the incarnation is generated for the new document rather than
-		 * derived from the old one, it does not depend on the old document still
-		 * existing. A target from an old incarnation can therefore be recognized
-		 * as old even though its revision number may be higher than the new
-		 * document's.
-		 *
-		 * <p>
-		 * This field is required on every state document.
-		 */
-		incarnation,
-
-		/**
-		 * A 64-bit long that is incremented every time this document is the
-		 * <em>topmost</em> document changed by an update: that is, the shallowest
-		 * document whose {@code state} changes.
-		 *
-		 * <p>
-		 * A newly created document starts at 1. This field is required on every
-		 * state document.
-		 */
-		revision,
-
-		/**
 		 * A marker written by any transaction that reads this document to decide whether
 		 * to write elsewhere. It makes the transaction a writer of this document,
 		 * so a concurrent writer either waits for the transaction or,
@@ -373,6 +344,29 @@ public class BsonFormatter {
 		 * @see <a href="https://www.mongodb.com/docs/manual/core/transactions-production-consideration/#in-progress-transactions-and-stale-reads">In-progress Transactions and Stale Reads</a>
 		 */
 		lockId,
+
+		/**
+		 * A fresh identifier written by each write that stores state: the topmost
+		 * document of an update, and every sub-part document written with it.
+		 * Its value is a role prefix ({@code top:}, {@code part:}, or
+		 * {@code pre:}) followed by a fresh ObjectId. The receiver decides the
+		 * topmost write solely by the {@code top:} role; identifiers are never
+		 * ordered or compared.
+		 * <p>
+		 * It must be a fresh value every time: MongoDB reports only fields whose
+		 * value changed, and a write that changes nothing produces no change event.
+		 * A constant marker would disappear after the first write. A sub-part's
+		 * state is often unchanged from the previous write, so without a fresh
+		 * marker its replacement would produce no event, and the receiver would
+		 * not have the full document it needs to assemble the replaced state.
+		 * <p>
+		 * The receiver recognizes the transaction's topmost write as the event
+		 * carrying a {@code top:} marker. Sub-part writes carry {@code part:},
+		 * and pre-deletes carry {@code pre:}; neither is the topmost write. A
+		 * {@code DELETE} cannot carry a marker at all.
+		 * Lock-only writes must not set it.
+		 */
+		writeId,
 
 		/**
 		 * The contents of {@link BoskContext#getAttributes()} corresponding to this

@@ -1,6 +1,5 @@
 package works.bosk.drivers.mongo.internal;
 
-import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import org.bson.BsonTimestamp;
 import org.jspecify.annotations.Nullable;
@@ -19,8 +18,8 @@ import static java.util.Objects.requireNonNull;
  * <p>
  * The receiver calls {@link #markSubmitted} with an event's cluster time only
  * after it has submitted that event's changes downstream, if any. For a
- * transaction, it marks the cluster time of the event that completes the tree,
- * once the whole tree's changes have been submitted.
+ * transaction, it marks the cluster time of the write marked {@code top:}, once
+ * the whole tree's changes have been submitted.
  * <p>
  * This treats a cluster time as a cut: once the barrier reaches T, nothing at or
  * before T remains to be submitted. That assumes no two events a flush waits for
@@ -32,8 +31,6 @@ import static java.util.Objects.requireNonNull;
  * @see <a href="https://github.com/boskworks/bosk/issues/567">issue #567</a>
  */
 class FlushBarrier {
-	private final Duration flushTimeout;
-
 	/**
 	 * The latest cluster time through which changes have been submitted
 	 * downstream, or null until the first position is marked.
@@ -42,9 +39,8 @@ class FlushBarrier {
 	private boolean closed;
 	private int waiterCount;
 
-	FlushBarrier(Duration flushTimeout) {
+	FlushBarrier() {
 		LOGGER.debug("New flush barrier [{}]", identityHashCode(this));
-		this.flushTimeout = flushTimeout;
 	}
 
 	/**
@@ -80,23 +76,22 @@ class FlushBarrier {
 	 * Waits until a position has been submitted, then returns it. The first
 	 * position is the initial state's, so this waits until a flush may start.
 	 */
-	synchronized BsonTimestamp awaitSubmitted() throws InterruptedException, FlushTimeoutException {
-		long deadline = System.nanoTime() + flushTimeout.toNanos();
+	synchronized BsonTimestamp awaitSubmitted(long deadlineNanos) throws InterruptedException, FlushTimeoutException {
 		while (submittedThrough == null) {
 			throwIfClosed();
-			awaitUntil(deadline, "a submitted position");
+			awaitUntil(deadlineNanos, "a submitted position");
 		}
 		return requireNonNull(submittedThrough);
 	}
 
 	/**
-	 * Waits until the receiver has submitted every event at or before {@code target}.
+	 * Waits until the receiver has submitted every event at or before {@code target},
+	 * using the caller's deadline.
 	 */
-	synchronized void awaitSubmittedThrough(BsonTimestamp target) throws InterruptedException, FlushTimeoutException {
-		long deadline = System.nanoTime() + flushTimeout.toNanos();
+	synchronized void awaitSubmittedThrough(BsonTimestamp target, long deadlineNanos) throws InterruptedException, FlushTimeoutException {
 		while (submittedThrough == null || submittedThrough.compareTo(target) < 0) {
 			throwIfClosed();
-			awaitUntil(deadline, "submitted cluster time " + target + " (seen: " + submittedThrough + ")");
+			awaitUntil(deadlineNanos, "submitted cluster time " + target + " (seen: " + submittedThrough + ")");
 		}
 		LOGGER.debug("Cluster time {} is satisfied by {} [{}]", target, submittedThrough, identityHashCode(this));
 	}
