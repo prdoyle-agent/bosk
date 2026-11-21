@@ -84,6 +84,8 @@ class FlushBarrier {
 	/**
 	 * Records that the receiver has submitted every event at or before
 	 * {@code submittedThrough}, waking any flush waiting for such a cluster time.
+	 * This assumes the change stream delivers events in non-decreasing cluster-time
+	 * order, so nothing older can still arrive.
 	 */
 	synchronized void markSubmitted(BsonTimestamp submittedThrough) {
 		if (closed) {
@@ -98,14 +100,6 @@ class FlushBarrier {
 	}
 
 	/**
-	 * @return true if {@link #install} has been called, meaning this driver was
-	 * published with a known load position
-	 */
-	synchronized boolean isInstalled() {
-		return loadTime != null;
-	}
-
-	/**
 	 * @return the cluster time through which the receiver has submitted events, or null
 	 * if the loaded state has not been applied yet
 	 */
@@ -117,11 +111,17 @@ class FlushBarrier {
 	 * Waits until the loaded snapshot has been applied, then returns the
 	 * cluster time through which the receiver has submitted events.
 	 */
-	synchronized BsonTimestamp awaitSubmittedThrough() throws InterruptedException, FlushTimeoutException {
-		long deadline = System.nanoTime() + flushTimeout.toNanos();
+	BsonTimestamp awaitSubmittedThrough() throws InterruptedException, FlushTimeoutException {
+		return awaitSubmittedThrough(deadlineFromNow());
+	}
+
+	/**
+	 * Waits until the loaded state has been applied, using the caller's deadline.
+	 */
+	synchronized BsonTimestamp awaitSubmittedThrough(long deadlineNanos) throws InterruptedException, FlushTimeoutException {
 		while (!loaded || submittedThrough == null) {
 			throwIfClosed();
-			awaitUntil(deadline, "the loaded state to be applied");
+			awaitUntil(deadlineNanos, "the loaded state to be applied");
 		}
 		return submittedThrough;
 	}
@@ -129,13 +129,24 @@ class FlushBarrier {
 	/**
 	 * Waits until the receiver has submitted every event at or before {@code target}.
 	 */
-	synchronized void awaitThrough(BsonTimestamp target) throws InterruptedException, FlushTimeoutException {
-		long deadline = System.nanoTime() + flushTimeout.toNanos();
+	void awaitThrough(BsonTimestamp target) throws InterruptedException, FlushTimeoutException {
+		awaitThrough(target, deadlineFromNow());
+	}
+
+	/**
+	 * Waits until the receiver has submitted every event at or before {@code target},
+	 * using the caller's deadline.
+	 */
+	synchronized void awaitThrough(BsonTimestamp target, long deadlineNanos) throws InterruptedException, FlushTimeoutException {
 		while (submittedThrough == null || submittedThrough.compareTo(target) < 0) {
 			throwIfClosed();
-			awaitUntil(deadline, "submitted cluster time " + target + " (seen: " + submittedThrough + ")");
+			awaitUntil(deadlineNanos, "submitted cluster time " + target + " (seen: " + submittedThrough + ")");
 		}
 		LOGGER.debug("Cluster time {} is satisfied by {} [{}]", target, submittedThrough, identityHashCode(this));
+	}
+
+	private long deadlineFromNow() {
+		return System.nanoTime() + flushTimeout.toNanos();
 	}
 
 	private void awaitUntil(long deadline, String description) throws InterruptedException, FlushTimeoutException {

@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.bson.BsonDocument;
 import org.bson.BsonInt64;
+import org.jspecify.annotations.Nullable;
 
 import static java.util.Objects.requireNonNull;
 
@@ -32,6 +33,27 @@ class Demultiplexer {
 	 */
 	public List<ChangeStreamDocument<BsonDocument>> pop(ChangeStreamDocument<BsonDocument> finalEvent) {
 		return transactionsInProgress.remove(TransactionID.from(finalEvent));
+	}
+
+	/**
+	 * @return true if any transaction has state changes queued
+	 */
+	public boolean hasQueuedEvents() {
+		return transactionsInProgress.values().stream().anyMatch(events -> !events.isEmpty());
+	}
+
+	/**
+	 * @return the last queued event of a transaction that has not yet received
+	 * its final event, or null if every queued transaction is complete. A
+	 * non-null result means that transaction can only be completed by an event
+	 * that has not arrived.
+	 */
+	@Nullable ChangeStreamDocument<BsonDocument> lastEventOfUnfinishedTransaction() {
+		return transactionsInProgress.values().stream()
+			.filter(events -> !events.isEmpty())
+			.map(List::getLast)
+			.findFirst()
+			.orElse(null);
 	}
 
 	private record TransactionID(BsonDocument lsid, BsonInt64 txnNumber) {

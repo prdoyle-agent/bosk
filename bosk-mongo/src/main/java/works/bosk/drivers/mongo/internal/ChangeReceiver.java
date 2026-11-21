@@ -10,7 +10,6 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import java.io.Closeable;
 import java.io.IOException;
-import java.util.NoSuchElementException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeoutException;
@@ -355,17 +354,18 @@ class ChangeReceiver implements Closeable {
 			while (!isClosed) {
 				ChangeStreamDocument<BsonDocument> event;
 				try {
-					event = cursor.next();
-				} catch (NoSuchElementException e) {
-					LOGGER.debug("Cursor is finished");
-					break;
+					event = cursor.tryNext();
 				} catch (MongoInterruptedException e) {
 					LOGGER.debug("Interrupted while waiting for change event: {}", e.toString());
 					// The interruption has completed; clear the thread interrupt flag
 					Thread.interrupted();
 					break;
 				}
-				if (!isClosed) {
+				if (isClosed) {
+					continue;
+				} else if (event == null) {
+					listener.onCaughtUp();
+				} else {
 					processEvent(event);
 				}
 			}

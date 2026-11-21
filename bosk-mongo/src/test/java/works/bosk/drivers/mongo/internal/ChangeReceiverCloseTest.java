@@ -65,6 +65,10 @@ public class ChangeReceiverCloseTest extends AbstractMongoDriverTest {
 			}
 
 			@Override
+			public void onCaughtUp() {
+			}
+
+			@Override
 			public void onConnectionFailed(Exception cause) {
 			}
 

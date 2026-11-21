@@ -36,6 +36,16 @@ interface ChangeListener {
 	void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException;
 
 	/**
+	 * Called when the change stream has no more events available. A committed
+	 * transaction's events are all in the oplog before any of them is delivered:
+	 * a multi-entry transaction's {@code applyOps} entries are chained, and a
+	 * secondary does not advance past an incomplete chain, while change streams
+	 * expose only majority-committed changes. So at this point every transaction
+	 * that will ever have a final event has had it delivered.
+	 */
+	void onCaughtUp() throws UnprocessableEventException;
+
+	/**
 	 * @throws DownstreamInitialStateException if {@link BoskDriver#initialState}
 	 * is still underway but the downstream driver fails to provide an initial state.
 	 */

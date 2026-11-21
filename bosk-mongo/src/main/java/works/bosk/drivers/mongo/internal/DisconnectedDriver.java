@@ -85,6 +85,11 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
+	public void onCaughtUp() {
+		throw disconnected();
+	}
+
+	@Override
 	public void installBarrier(BsonTimestamp loadTime) {
 		throw disconnected();
 	}
@@ -110,7 +115,7 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
-	public void onHasBeenApplied(StateAndMetadata<R> stateAndMetadata) {
+	public void onHasBeenApplied() {
 		throw disconnected();
 	}
 
