@@ -95,12 +95,12 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
-	public StateAndMetadata<R> loadAllState() {
+	public R loadAllState() {
 		throw disconnected();
 	}
 
 	@Override
-	public void writeAllState(StateAndMetadata<R> priorContents) {
+	public void writeAllState(R state) {
 		throw disconnected();
 	}
 
