@@ -115,6 +115,14 @@ A transaction that reads a document to decide whether to write elsewhere sets
 that document's `lockId` to a fresh ObjectId, making the transaction a writer of
 the document so concurrent writers conflict. Its value is never interpreted.
 
+Every transaction of the driver's own ends with a `top:` write, including
+refurbish, whose deletes are followed by the new state. A hand-written
+transaction that ends without one leaves no final event. The receiver detects
+this when the change stream is caught up: on a replica set, a committed
+transaction's events are all in the oplog before any is delivered, so there is
+nothing left to wait for.
+It then reconnects and reloads rather than leaving the transaction queued.
+
 Replacing a whole entry that a graft point stores separately is an update of the
 entry's document: its `writeId` is refreshed and the container is not written,
 so the entry's document is the topmost document of the transaction. If the

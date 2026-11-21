@@ -431,6 +431,11 @@ public class SerialFractionExperiment extends AbstractMongoDriverTest {
 		}
 
 		@Override
+		public void onCaughtUp() throws UnprocessableEventException {
+			downstream.onCaughtUp();
+		}
+
+		@Override
 		public void onConnectionFailed(Exception cause) throws DownstreamInitialStateException {
 			downstream.onConnectionFailed(cause);
 		}

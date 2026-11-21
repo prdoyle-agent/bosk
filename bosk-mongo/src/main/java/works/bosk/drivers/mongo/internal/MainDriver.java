@@ -768,6 +768,11 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			}
 		}
 
+		@Override
+		public void onCaughtUp() throws UnprocessableEventException {
+			currentFormatDriver().onCaughtUp();
+		}
+
 		private Object getDocumentKeyValue(ChangeStreamDocument<BsonDocument> event) {
 			BsonDocument documentKey = event.getDocumentKey();
 			if (documentKey == null) {

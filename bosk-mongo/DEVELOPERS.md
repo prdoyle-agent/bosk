@@ -299,6 +299,14 @@ in-memory state is still stale.
 Each applied event advances the position, and `flush()` captures it, then probes the change
 stream for events after it and waits for the receiver to apply them.
 
+When the change stream is caught up, `ChangeReceiver` calls `onCaughtUp`.
+Pando uses this to detect a transaction that never produced a `top:` write:
+on a replica set, a committed transaction's events are all in the oplog before
+any of them is delivered, so a caught-up cursor means every final event that
+will ever arrive has arrived. The driver's own writes always end with one, so a transaction
+still queued at that point came from somewhere else; the receiver reconnects
+and reloads rather than leaving it stuck.
+
 #### Division of responsibilities
 
 Here is a summary of the responsibilities of `MainDriver`, `UpdateDriver`, and `FormatDriver`.

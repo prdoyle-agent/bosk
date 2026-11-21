@@ -444,6 +444,38 @@ class RecoveryTest {
 				() -> bosk.rootReference().value());
 		}
 
+		/**
+		 * A hand-written transaction whose last write has no {@code writeId}
+		 * leaves the receiver with no final event. When the change stream is
+		 * caught up, the receiver must reconnect and reload rather than leave the
+		 * transaction queued forever. In {@link FlushOrWait#WAIT} mode, only that
+		 * reconnect can make the edit visible, so this proves the courtesy check.
+		 */
+		@Test
+		void transactionalEditWithoutWriteId_reconnectsAndReloads() throws Exception {
+			TestEntity before = initializeDatabase("before transactional edit");
+			Bosk<TestEntity> bosk = new Bosk<>(
+				boskName(getClass().getSimpleName()),
+				TestEntity.class,
+				AbstractMongoDriverTest::initialState,
+				BoskConfig.<TestEntity>builder().driverFactory(driverFactory).build());
+			assertEventuallyEquals(bosk, before, () -> bosk.rootReference().value());
+
+			LOGGER.debug("Edit state.string in a hand-written transaction with no writeId");
+			try (var session = mongoService.client().startSession()) {
+				session.startTransaction();
+				mongoService.client()
+					.getDatabase(driverSettings.database())
+					.getCollection(driverSettings.collection())
+					.updateOne(session, rootDocumentsFilter(),
+						new BsonDocument("$set", new BsonDocument("state.string", new BsonString("edited in a transaction"))));
+				session.commitTransaction();
+			}
+
+			assertEventuallyEquals(bosk, before.withString("edited in a transaction"),
+				() -> bosk.rootReference().value());
+		}
+
 	}
 
 	enum FlushOrWait {

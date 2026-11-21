@@ -545,6 +545,16 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		}
 	}
 
+	@Override
+	public void onCaughtUp() throws UnprocessableEventException {
+		ChangeStreamDocument<BsonDocument> tail = demultiplexer.incompleteTransactionTail();
+		if (tail != null) {
+			throw new UnprocessableEventException(
+				"Change stream is caught up but a transaction has no final write; its last event was on " + tail.getDocumentKey(),
+				tail.getOperationType());
+		}
+	}
+
 	private static @Nullable BsonString writeIdOf(ChangeStreamDocument<BsonDocument> event) {
 		BsonValue value = switch (event.getOperationType()) {
 			case UPDATE -> {
@@ -566,6 +576,10 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 * The final event of a transaction is the one whose {@code writeId} carries
 	 * the {@code top:} role. The writer decides; the receiver only finds the
 	 * marker on the event.
+	 * <p>
+	 * A root {@code DELETE} cannot carry a marker. If it is the last event of a
+	 * transaction, no final event arrives; {@link #onCaughtUp()} catches that
+	 * once the change stream has no more events to deliver.
 	 */
 	private boolean isFinalEventOfTree(ChangeStreamDocument<BsonDocument> event) {
 		BsonString writeId = writeIdOf(event);

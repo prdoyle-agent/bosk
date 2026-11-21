@@ -56,6 +56,14 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	@Nullable BsonTimestamp onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException;
 
 	/**
+	 * Called when the change stream has no more events available. On a replica
+	 * set, every event of every committed transaction has been delivered by
+	 * then. A format driver that assembles transactions from multiple events
+	 * can use this to detect a transaction that never produced its final event.
+	 */
+	default void onCaughtUp() throws UnprocessableEventException { }
+
+	/**
 	 * Records the position of the snapshot this driver loaded. The barrier
 	 * remains unloaded until {@link #onHasBeenApplied} is called.
 	 */
