@@ -3,6 +3,7 @@ package works.bosk.drivers.mongo.internal;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import lombok.RequiredArgsConstructor;
 import org.bson.BsonDocument;
+import org.bson.BsonTimestamp;
 import works.bosk.Identifier;
 import works.bosk.Reference;
 import works.bosk.StateTreeNode;
@@ -78,8 +79,18 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
-	public void onEvent(ChangeStreamDocument<BsonDocument> event) {
+	public BsonTimestamp onEvent(ChangeStreamDocument<BsonDocument> event) {
 		throw disconnected();
+	}
+
+	@Override
+	public void installBarrier(BsonTimestamp loadTime) {
+		// Nothing to install
+	}
+
+	@Override
+	public void markApplied(BsonTimestamp appliedThrough) {
+		// Nothing has been applied
 	}
 
 	@Override

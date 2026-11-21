@@ -1,5 +1,7 @@
 package works.bosk.drivers.mongo.internal;
 
+import com.mongodb.MongoException;
+import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import com.mongodb.client.model.changestream.UpdateDescription;
 import com.mongodb.client.result.UpdateResult;
@@ -16,6 +18,7 @@ import org.bson.BsonInt64;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonNull;
 import org.bson.BsonString;
+import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -34,12 +37,16 @@ import works.bosk.drivers.mongo.status.StateStatus;
 import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.InvalidTypeException;
 
+import static com.mongodb.client.model.Aggregates.match;
+import static com.mongodb.client.model.Aggregates.project;
+import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Projections.fields;
 import static com.mongodb.client.model.Projections.include;
 import static com.mongodb.client.model.changestream.OperationType.INSERT;
 import static com.mongodb.client.model.changestream.OperationType.REPLACE;
 import static java.util.Collections.newSetFromMap;
 import static java.util.Objects.requireNonNull;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.bson.BsonBoolean.FALSE;
 import static org.bson.BsonBoolean.TRUE;
 import static works.bosk.ReferenceUtils.isTaggedUnionCase;
@@ -58,6 +65,9 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	final Identifier epoch;
 
 	final AtomicReference<FlushLock> flushLock = new AtomicReference<>(null);
+	final FlushBarrier barrier;
+	private final boolean flushBarrierEnabled;
+	private final boolean differentialFlush;
 
 	final DocumentFieldTracker fieldTracker = new DocumentFieldTracker();
 
@@ -68,7 +78,9 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		SessionCollection collection,
 		BoskDriver downstream,
 		Duration flushTimeout,
-		Identifier epoch
+		Identifier epoch,
+		boolean flushBarrierEnabled,
+		boolean differentialFlush
 	) {
 		this.rootRef = rootRef;
 		this.context = context;
@@ -77,6 +89,9 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		this.downstream = downstream;
 		this.flushTimeout = flushTimeout;
 		this.epoch = epoch;
+		this.flushBarrierEnabled = flushBarrierEnabled;
+		this.differentialFlush = differentialFlush;
+		this.barrier = new FlushBarrier(flushTimeout);
 	}
 
 	@Override
@@ -138,6 +153,17 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	@Override
 	public void onHasBeenApplied(StateAndMetadata<R> stateAndMetadata) {
 		flushLock.get().finishedAll(stateAndMetadata.documentRevisions());
+		barrier.onHasBeenApplied();
+	}
+
+	@Override
+	public void installBarrier(BsonTimestamp loadTime) {
+		barrier.install(loadTime);
+	}
+
+	@Override
+	public void markApplied(BsonTimestamp appliedThrough) {
+		barrier.markApplied(appliedThrough);
 	}
 
 	/**
@@ -506,17 +532,104 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 
 	@Override
 	public void flush() throws IOException, InterruptedException {
-		// The revision read uses findLatest, which bypasses the session and reads
-		// the latest committed values, so flush needs no session or transaction.
+		// Both paths read the latest committed state, so flush needs no session
+		// or transaction.
 		collection.requireNoTransaction();
-		List<FlushLock.Target> targets = readRevisionsToFlush();
-		FlushLock lock = flushLock.get();
-
-		LOGGER.debug("Revisions to flush: {}", targets);
-		lock.awaitAll(targets);
+		if (flushBarrierEnabled && barrier.isInstalled()) {
+			flushViaBarrier();
+		} else {
+			List<FlushLock.Target> targets = readRevisionsToFlush();
+			LOGGER.debug("Revisions to flush: {}", targets);
+			flushLock.get().awaitAll(targets);
+		}
 		LOGGER.debug("| Flush downstream");
 		downstream.flush();
 	}
+
+	private void flushViaBarrier() throws IOException, InterruptedException {
+		BsonTimestamp applied = barrier.awaitAppliedThrough();
+		if (differentialFlush) {
+			// Capture the revision targets before the barrier runs, then verify
+			// afterwards that the barrier did not return early. The scan is the
+			// oracle while the barrier is still new.
+			List<FlushLock.Target> targets = readRevisionsToFlush();
+			awaitQuiescent(applied);
+			assertTargetsApplied(targets);
+		} else {
+			awaitQuiescent(applied);
+		}
+	}
+
+	private void assertTargetsApplied(List<FlushLock.Target> targets) {
+		FlushLock lock = flushLock.get();
+		for (FlushLock.Target target : targets) {
+			if (!lock.alreadySeen(target.documentId(), target.revision())) {
+				throw new AssertionError("Barrier flush returned before " + target + " was applied");
+			}
+		}
+	}
+
+	/**
+	 * Waits until the receiver has applied everything at or before a position
+	 * captured after the flush call.
+	 * <p>
+	 * Probes the change stream from the receiver's applied position. If nothing
+	 * is pending, the receiver is caught up. Otherwise the loop races two finish
+	 * lines: an event after probe 2's start (the log is still growing), or probe 1
+	 * running dry (the log is quiescent). Either is a real event position that
+	 * covers everything submitted before the flush call.
+	 */
+	private void awaitQuiescent(BsonTimestamp appliedThrough) throws FlushFailureException, InterruptedException {
+		MongoCollection<BsonDocument> raw = collection.rawCollection();
+		try {
+			try (var probe1 = raw.watch(List.of(
+					match(gt("clusterTime", appliedThrough)),
+					project(include("clusterTime"))))
+				.startAtOperationTime(appliedThrough)
+				.batchSize(PROBE_BATCH_SIZE)
+				.maxAwaitTime(PROBE_AWAIT_MS, MILLISECONDS)
+				.cursor()) {
+
+				var first = probe1.tryNext();
+				if (first == null) {
+					LOGGER.debug("Flush probe found nothing pending");
+					return;
+				}
+
+				try (var probe2 = raw.watch(List.of(project(include("clusterTime"))))
+					.maxAwaitTime(PROBE_AWAIT_MS, MILLISECONDS)
+					.cursor()) {
+
+					BsonTimestamp last = requireNonNull(first.getClusterTime());
+					while (true) {
+						var marker = probe2.tryNext();
+						if (marker != null) {
+							barrier.awaitThrough(max(last, requireNonNull(marker.getClusterTime())));
+							return;
+						}
+						while (probe1.available() > 0) {
+							last = max(last, requireNonNull(probe1.next().getClusterTime()));
+						}
+						var event = probe1.tryNext();
+						if (event == null) {
+							barrier.awaitThrough(last);
+							return;
+						}
+						last = max(last, requireNonNull(event.getClusterTime()));
+					}
+				}
+			}
+		} catch (MongoException e) {
+			throw new FlushFailureException("Flush probe failed", e);
+		}
+	}
+
+	private static BsonTimestamp max(BsonTimestamp a, BsonTimestamp b) {
+		return a.compareTo(b) >= 0 ? a : b;
+	}
+
+	private static final long PROBE_AWAIT_MS = 1;
+	private static final int PROBE_BATCH_SIZE = 100;
 
 	/**
 	 * Checks that {@code document} carries this driver's epoch.
@@ -544,6 +657,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			// A driver that was created but never loaded its state has no FlushLock.
 			lock.close();
 		}
+		barrier.close();
 	}
 
 	protected BsonDocument initialDocument(BsonValue initialState, RevisionTuple revision, BsonString documentId) {
