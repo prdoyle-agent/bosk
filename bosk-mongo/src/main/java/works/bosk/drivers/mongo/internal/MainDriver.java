@@ -755,6 +755,9 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				return;
 			}
 			FormatDriver<R> driver = currentFormatDriver();
+			// The change stream delivers events in non-decreasing cluster-time
+			// order: a replica set has one oplog, and a sharded cluster's mongos
+			// merges by cluster time. S4 must confirm the sharded-cluster case.
 			BsonTimestamp submitted = driver.submittedThrough();
 			if (submitted != null && eventTime.compareTo(submitted) < 0) {
 				LOGGER.debug("Ignoring {} event at {}, before the driver's submitted cluster time {}",

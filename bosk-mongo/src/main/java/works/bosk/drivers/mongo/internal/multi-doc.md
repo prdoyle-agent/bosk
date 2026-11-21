@@ -105,11 +105,12 @@ identical replacement produces no change event, and the receiver needs the full
 document of every sub-part to assemble the replaced state.
 The **topmost** document changed by an update — the shallowest document whose
 `state` field changes — also gets the current diagnostics.
-The receiver recognizes the final event of a transaction by the presence of
-`writeId` in an `UPDATE` event, or structurally for a root `INSERT`, `REPLACE`
-or `DELETE`. It checks the role prefix against that inference, but the
-identifier itself must merely be different each time: MongoDB reports only
-fields whose value changed.
+The receiver recognizes the final event of a transaction as the event carrying
+a `top:` writeId. Sub-part writes carry `part:` and are never final. A root
+`DELETE` cannot carry a marker; if it ends a transaction, no final event
+arrives, and the receiver reconnects once the change stream is caught up.
+The identifier must merely be different each time: MongoDB reports only fields
+whose value changed.
 
 A transaction that reads a document to decide whether to write elsewhere sets
 that document's `lockId` to a fresh ObjectId, making the transaction a writer of

@@ -247,9 +247,9 @@ Every state document carries the `state` payload plus metadata that the driver n
 | Field | Purpose |
 | --- | --- |
 | `_id` | The document's location in the conceptual state tree, so change stream events identify it |
-| `epoch` | A per-document copy of the manifest's epoch, a UUID that changes when the collection is initialized or refurbished into another format. Writes include it in their filter, so a stale write matches nothing instead of corrupting a document whose format it does not understand |
+| `epoch` | A per-document copy of the manifest's epoch, a UUID that changes when the collection is initialized or refurbished into another format. Writes include it in their filter, so a stale write matches nothing instead of corrupting a document whose format it does not understand. An INSERT or REPLACE carrying a different epoch makes the receiver reload; an update that modifies it is rejected |
 | `lockId` | Makes a transaction that read the document a writer of it, so a concurrent writer conflicts |
-| `writeId` | A fresh identifier written by each write that stores state: the topmost write of a transaction and every sub-part write within it. It is prefixed `top:` or `part:` by role. Its presence makes the write visible in the change stream even when the state is unchanged, and in an `UPDATE` it identifies the transaction's final event; the Pando receiver checks the prefix against the role it infers, but never orders or compares the identifiers |
+| `writeId` | A fresh identifier written by each write that stores state: the topmost write of a transaction and every sub-part write within it. It is prefixed `top:` or `part:` by role. Its presence makes the write visible in the change stream even when the state is unchanged, and the `top:` prefix marks the transaction's final event. The Pando receiver decides by that prefix and never orders or compares identifiers |
 | `diagnostics` | The `BoskContext` attributes of the write, for hooks |
 
 The `lockId` field follows MongoDB's

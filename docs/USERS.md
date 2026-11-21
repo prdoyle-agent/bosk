@@ -1025,10 +1025,9 @@ State documents carry three markers that are easy to confuse:
 - `writeId`: a fresh identifier written whenever a state document is stored,
   including each sub-part document, so the write is visible in the change stream
   even when the stored state is unchanged.
-  Its value is `top:` or `part:` followed by an ObjectId, saying which role the
-  writer intended the event to play; Pando's receiver checks that prefix against
-  the role it infers, but never orders or compares the identifiers.
-  On the topmost document of an update it also marks the transaction's final change event.
+  Its value is `top:` or `part:` followed by an ObjectId. Pando's receiver
+  treats an event carrying `top:` as the transaction's final change event;
+  it never orders or compares the identifiers.
   It must be fresh every time because MongoDB reports only fields whose value changed,
   and a write that changes nothing produces no change event.
 
