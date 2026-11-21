@@ -1033,7 +1033,7 @@ State documents carry three markers that are easy to confuse:
   and a write that changes nothing produces no change event.
 
 A flush does not read these fields.
-It captures the receiver's applied cluster time and probes the change stream
+It captures the receiver's submitted cluster time and probes the change stream
 for anything after that position.
 
 ##### Format evolution

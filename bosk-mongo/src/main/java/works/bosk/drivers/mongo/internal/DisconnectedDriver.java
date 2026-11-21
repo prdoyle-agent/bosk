@@ -90,12 +90,12 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
-	public void markApplied(BsonTimestamp appliedThrough) {
-		// Nothing has been applied
+	public void markSubmitted(BsonTimestamp submittedThrough) {
+		// Nothing has been submitted
 	}
 
 	@Override
-	public @Nullable BsonTimestamp appliedThrough() {
+	public @Nullable BsonTimestamp submittedThrough() {
 		return null;
 	}
 

@@ -153,13 +153,13 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	}
 
 	@Override
-	public void markApplied(BsonTimestamp appliedThrough) {
-		barrier.markApplied(appliedThrough);
+	public void markSubmitted(BsonTimestamp submittedThrough) {
+		barrier.markSubmitted(submittedThrough);
 	}
 
 	@Override
-	public @Nullable BsonTimestamp appliedThrough() {
-		return barrier.appliedThrough();
+	public @Nullable BsonTimestamp submittedThrough() {
+		return barrier.submittedThrough();
 	}
 
 	abstract BsonStateAndMetadata readBsonStateAndMetadata() throws InvalidCollectionContentsException;
@@ -477,28 +477,28 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		// The probes read the latest committed state, so flush needs no session
 		// or transaction.
 		collection.requireNoTransaction();
-		awaitQuiescent(barrier.awaitAppliedThrough());
+		awaitQuiescent(barrier.awaitSubmittedThrough());
 		LOGGER.debug("| Flush downstream");
 		downstream.flush();
 	}
 
 	/**
-	 * Waits until the receiver has applied everything at or before a position
+	 * Waits until the receiver has submitted everything at or before a position
 	 * captured after the flush call.
 	 * <p>
-	 * Probes the change stream from the receiver's applied position. If nothing
+	 * Probes the change stream from the receiver's submitted position. If nothing
 	 * is pending, the receiver is caught up. Otherwise the loop races two finish
 	 * lines: an event after probe 2's start (the log is still growing), or probe 1
 	 * running dry (the log is quiescent). Either is a real event position that
 	 * covers everything submitted before the flush call.
 	 */
-	private void awaitQuiescent(BsonTimestamp appliedThrough) throws FlushFailureException, InterruptedException {
+	private void awaitQuiescent(BsonTimestamp submittedThrough) throws FlushFailureException, InterruptedException {
 		MongoCollection<BsonDocument> raw = collection.rawCollection();
 		try {
 			try (var probe1 = raw.watch(List.of(
-					match(gt("clusterTime", appliedThrough)),
+					match(gt("clusterTime", submittedThrough)),
 					project(include("clusterTime"))))
-				.startAtOperationTime(appliedThrough)
+				.startAtOperationTime(submittedThrough)
 				.batchSize(PROBE_BATCH_SIZE)
 				.maxAwaitTime(PROBE_AWAIT_MS, MILLISECONDS)
 				.cursor()) {

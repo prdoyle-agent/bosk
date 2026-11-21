@@ -756,15 +756,15 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				return;
 			}
 			FormatDriver<R> driver = currentFormatDriver();
-			BsonTimestamp applied = driver.appliedThrough();
-			if (applied != null && eventTime.compareTo(applied) < 0) {
-				LOGGER.debug("Ignoring {} event at {}, before the driver's applied position {}",
-					event.getOperationType(), eventTime, applied);
+			BsonTimestamp submitted = driver.submittedThrough();
+			if (submitted != null && eventTime.compareTo(submitted) < 0) {
+				LOGGER.debug("Ignoring {} event at {}, before the driver's submitted position {}",
+					event.getOperationType(), eventTime, submitted);
 				return;
 			}
-			BsonTimestamp stateApplied = driver.onEvent(event);
-			if (stateApplied != null) {
-				driver.markApplied(stateApplied);
+			BsonTimestamp stateSubmitted = driver.onEvent(event);
+			if (stateSubmitted != null) {
+				driver.markSubmitted(stateSubmitted);
 			}
 		}
 

@@ -48,10 +48,11 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	/**
 	 * Processes one change event.
 	 *
-	 * @return the cluster time through which the local state has been applied as a
-	 * result of this event, or null if the event only advanced the receiver's
-	 * position (for example an intermediate event of a transaction, whose state
-	 * is applied when its final event arrives)
+	 * @return the cluster time through which the receiver has submitted this
+	 * event's changes downstream, or null if the event only advanced the
+	 * receiver's position (for example an intermediate event of a transaction,
+	 * whose changes are submitted when its final event arrives). An event that
+	 * needs nothing submitted is trivially submitted through.
 	 */
 	@Nullable BsonTimestamp onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException;
 
@@ -70,16 +71,16 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	void installBarrier(BsonTimestamp loadTime);
 
 	/**
-	 * Records that the receiver has applied every event at or before the given
+	 * Records that the receiver has submitted every event at or before the given
 	 * cluster time.
 	 */
-	void markApplied(BsonTimestamp appliedThrough);
+	void markSubmitted(BsonTimestamp submittedThrough);
 
 	/**
-	 * @return the cluster time through which the receiver has applied events, or
+	 * @return the cluster time through which the receiver has submitted events, or
 	 * null if this driver has not loaded yet
 	 */
-	@Nullable BsonTimestamp appliedThrough();
+	@Nullable BsonTimestamp submittedThrough();
 
 	/**
 	 * Describes how to replace the object referenced by {@code target}.
@@ -148,7 +149,7 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * <em>Maintenance note:</em> This method's contract is pretty weird,
 	 * especially with its side effect. It's a struggle to make a clean separation
 	 * between the format driver and the main driver, and this particular compromise
-	 * was a consequence of encapsulating the applied-position tracking logic inside the format driver.
+	 * was a consequence of encapsulating the submitted-position tracking logic inside the format driver.
 	 * Hopefully some day we can arrive at a cleaner interface.
 	 * In the meantime, we've tried to hint at the significance by
 	 * calling this operation "load" instead of just "read".

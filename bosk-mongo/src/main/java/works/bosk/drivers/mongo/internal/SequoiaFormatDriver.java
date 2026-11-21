@@ -184,11 +184,11 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forSequoia(epoch));
-			return ignoredEventAppliedTime(event);
+			return ignoredEventSubmittedTime(event);
 		}
 		if (!DOCUMENT_FILTER.equals(event.getDocumentKey())) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {}", event.getDocumentKey());
-			return ignoredEventAppliedTime(event);
+			return ignoredEventSubmittedTime(event);
 		}
 		validateEventEpoch(event);
 		switch (event.getOperationType()) {
@@ -229,7 +229,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			} break;
 			case DELETE: {
 				// The document is gone. If it is re-created, its events arrive
-				// after the applied position, so flushes still wait for the
+				// after the submitted position, so flushes still wait for the
 				// re-initialized collection; the epoch detects a changed format.
 				LOGGER.debug("State document has been deleted");
 			} break;
@@ -242,10 +242,11 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 
 	/**
 	 * An ignored event changes no state. If it belongs to a transaction, the
-	 * transaction's final event publishes the position once the state is applied;
-	 * publishing here could let a flush return before that state is applied.
+	 * transaction's final event publishes the position once the changes are
+	 * submitted; publishing here could let a flush return before those changes are
+	 * submitted.
 	 */
-	private @Nullable BsonTimestamp ignoredEventAppliedTime(ChangeStreamDocument<BsonDocument> event) {
+	private @Nullable BsonTimestamp ignoredEventSubmittedTime(ChangeStreamDocument<BsonDocument> event) {
 		return event.getTxnNumber() == null ? requireNonNull(event.getClusterTime()) : null;
 	}
 

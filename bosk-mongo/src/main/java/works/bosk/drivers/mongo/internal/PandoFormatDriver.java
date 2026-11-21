@@ -452,7 +452,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	public @Nullable BsonTimestamp onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException {
 		if (isLockOnlyUpdate(event)) {
 			LOGGER.trace("Ignoring lock-only update on {}", event.getDocumentKey());
-			return ignoredEventAppliedTime(event);
+			return ignoredEventSubmittedTime(event);
 		}
 		fieldTracker.processEvent(event);
 		assert event.getDocumentKey() != null;
@@ -463,11 +463,11 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forPando(format, epoch));
-			return ignoredEventAppliedTime(event);
+			return ignoredEventSubmittedTime(event);
 		}
 		if (!(bsonDocumentID instanceof BsonString s) || !(s.getValue().contains("|"))) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {} type {}", event.getDocumentKey(), bsonDocumentID.getClass());
-			return ignoredEventAppliedTime(event);
+			return ignoredEventSubmittedTime(event);
 		}
 		validateEventEpoch(event);
 
@@ -477,10 +477,11 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 
 	/**
 	 * An ignored event changes no state. If it belongs to a transaction, the
-	 * transaction's final event publishes the position once the tree is applied;
-	 * publishing here could let a flush return before that state is applied.
+	 * transaction's final event publishes the position once the tree's changes are
+	 * submitted; publishing here could let a flush return before those changes are
+	 * submitted.
 	 */
-	private @Nullable BsonTimestamp ignoredEventAppliedTime(ChangeStreamDocument<BsonDocument> event) {
+	private @Nullable BsonTimestamp ignoredEventSubmittedTime(ChangeStreamDocument<BsonDocument> event) {
 		return event.getTxnNumber() == null ? requireNonNull(event.getClusterTime()) : null;
 	}
 
@@ -628,7 +629,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		// A transaction's events may span several oplog entries, so they need not
 		// share a cluster time. The tree is the unit of application, so publish
 		// the latest time among its events.
-		BsonTimestamp applied = treeEvents.stream()
+		BsonTimestamp submitted = treeEvents.stream()
 			.map(ChangeStreamDocument::getClusterTime)
 			.filter(Objects::nonNull)
 			.max(BsonTimestamp::compareTo)
@@ -674,7 +675,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 				}
 			}
 		}
-		return applied;
+		return submitted;
 	}
 
 	private void propagateDownstream(ChangeStreamDocument<BsonDocument> topmostEvent, List<ChangeStreamDocument<BsonDocument>> priorEvents) throws UnprocessableEventException {

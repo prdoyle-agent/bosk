@@ -272,7 +272,7 @@ The logical-existence check for a cross-document precondition's entry is also no
 entry absent, the update does nothing, which is always safe; if it reports it present, a concurrent deletion
 can be treated as happening after the update, so locking the ancestor chain would buy nothing.
 
-#### `onEvent` and the applied position
+#### `onEvent` and the submitted position
 
 The third feature that distinguishes a `FormatDriver` from a `MongoDriver`
 is that `FormatDriver` is expected to respond to change stream events.
@@ -290,14 +290,14 @@ it happens in particular when another bosk performs a `refurbish` to a different
 The `ChangeReceiver` reloads the state and continues without treating it as a problem.
 
 The `FormatDriver` keeps a `FlushBarrier` that records the cluster time of the last event
-whose state has been applied downstream, and a `loaded` flag.
+whose changes have been submitted downstream, and a `loaded` flag.
 When `loadAllState` reads the database, it leaves the barrier unloaded;
 `onHasBeenApplied` marks it loaded once `MainDriver` has applied the loaded state to the
 in-memory tree.
 This prevents a flush that is retrying across a reconnect from reporting success while the
 in-memory state is still stale.
-Each applied event advances the position, and `flush()` captures it, then probes the change
-stream for events after it and waits for the receiver to apply them.
+Each event whose changes are submitted advances the position, and `flush()` captures it, then probes the change
+stream for events after it and waits for the receiver to submit them.
 
 When the change stream is caught up, `ChangeReceiver` calls `onCaughtUp`.
 Pando uses this to detect a transaction that never produced a `top:` write:
@@ -334,7 +334,7 @@ Here is a summary of the responsibilities of `MainDriver`, `UpdateDriver`, and `
 - Describes updates as `AtomicUpdateOperation` or `TransactionalUpdateOperation`
 - Interacts with the downstream driver, aside from `initialRoot`
 - Implements `flush`
-- Publishes its applied change-stream position, ignoring events a load has already reflected
+- Publishes its submitted change-stream position, ignoring events a load has already reflected
 - Ignores events on unrelated documents within the bosk collection (like the manifest)
 - Processes updates to the manifest itself
 	- Throws `FormatChangedException` if the manifest describes a different format than the one loaded
@@ -373,7 +373,7 @@ that the load already reflects. Each load records the time of the snapshot it re
 and `onEvent` ignores events at or before that time. Replaying them would be at best
 wasted work, and at worst harmful: a pre-load event describes a state the load has
 already replaced. Applying it would move the in-memory state backwards from the snapshot,
-and would advance the applied position past events the snapshot does not include.
+and would advance the submitted position past events the snapshot does not include.
 
 This is why the load is a snapshot read rather than a transaction. A transaction is
 consistent too, but its operation time advances past the snapshot boundary, so it gives
