@@ -18,7 +18,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -189,12 +188,15 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			timescaleMS = driverSettings.timescaleMS();
 			ClientSettings clients = ClientSettings.derive(clientSettings, driverSettings);
 
-			// A flush waits for the revision to be applied. Normally that's just
-			// one event delivery, so one operation's worth of time is ample;
+			// A flush attempt has one flushTimeout budget, shared by the wait for
+			// the loaded state and the wait for the change stream. Normally that's
+			// just one event delivery, so one operation's worth of time is ample;
 			// a flush that failed during a disconnect and is retrying may also
 			// have to wait out a reconnect first.
 			// (The flush retries once, so it can take twice this long before
 			// throwing a FlushFailureException.)
+			// The probe's own cursor lifetime is also 4 * timescaleMS, and it starts
+			// after the flush deadline is computed, so the probe cannot time out first.
 			flushTimeout = Duration.ofMillis(4L * timescaleMS);
 
 			// The query client's operation timeout, taken from the settings that
@@ -353,7 +355,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			) {
 				Identifier epoch = Manifest.newEpoch();
 				FormatDriver<R> preferredDriver = newPreferredFormatDriver(epoch);
-				StateAndMetadata<R> priorContents = new StateAndMetadata<>(entireState, Map.of());
+				StateAndMetadata<R> priorContents = new StateAndMetadata<>(entireState);
 
 				// The state document(s) and the manifest must be written atomically,
 				// so that a failure partway through initialization doesn't leave the
@@ -589,7 +591,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	static IOException classifyFlushFailure(RuntimeException e, Duration retryAfter) {
 		if (e instanceof ImmediateReconnectException) {
 			// Immediate-reconnect conditions aren't retryable-later conditions. If this
-			// escaped the receiver, it's a persistent revision/format problem.
+			// escaped the receiver, it's a persistent format problem.
 			return new FlushFailureException(e);
 		} else if (e instanceof DisconnectedException) {
 			return new RetryableFlushException(e, retryAfter);
@@ -1209,7 +1211,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	 * to retry their operation.
 	 * <p>
 	 * The new driver's barrier has no position until the caller reports its
-	 * initial state applied with {@link FormatDriver#markSubmitted}, so a
+	 * initial state's position with {@link FormatDriver#markSubmitted}, so a
 	 * flush that retries against the new driver waits for that.
 	 *
 	 * @param loadTime the time of the state the new driver represents: the

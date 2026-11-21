@@ -19,30 +19,38 @@ class FlushBarrierTest {
 		return new BsonTimestamp(seconds, 0);
 	}
 
+	private static long deadline() {
+		return System.nanoTime() + TIMEOUT.toNanos();
+	}
+
+	private static long longDeadline() {
+		return System.nanoTime() + SECONDS.toNanos(5);
+	}
+
 	@Test
 	void noPositionUntilMarked() {
-		FlushBarrier barrier = new FlushBarrier(TIMEOUT);
+		FlushBarrier barrier = new FlushBarrier();
 
-		assertThrows(FlushTimeoutException.class, barrier::awaitSubmitted);
+		assertThrows(FlushTimeoutException.class, () -> barrier.awaitSubmitted(deadline()));
 	}
 
 	@Test
 	void markSubmittedSetsThePosition() throws Exception {
-		FlushBarrier barrier = new FlushBarrier(TIMEOUT);
+		FlushBarrier barrier = new FlushBarrier();
 		barrier.markSubmitted(ts(10));
 
-		assertEquals(ts(10), barrier.awaitSubmitted());
+		assertEquals(ts(10), barrier.awaitSubmitted(deadline()));
 	}
 
 	@Test
 	void markSubmittedAdvancesAndWakesWaiters() throws Exception {
-		FlushBarrier barrier = new FlushBarrier(TIMEOUT);
+		FlushBarrier barrier = new FlushBarrier();
 		barrier.markSubmitted(ts(10));
 
 		CountDownLatch done = new CountDownLatch(1);
 		Thread waiter = Thread.ofPlatform().start(() -> {
 			try {
-				barrier.awaitSubmittedThrough(ts(20));
+				barrier.awaitSubmittedThrough(ts(20), longDeadline());
 				done.countDown();
 			} catch (Exception e) {
 				throw new AssertionError(e);
@@ -58,25 +66,25 @@ class FlushBarrierTest {
 
 	@Test
 	void markSubmittedIsMonotone() throws Exception {
-		FlushBarrier barrier = new FlushBarrier(TIMEOUT);
+		FlushBarrier barrier = new FlushBarrier();
 		barrier.markSubmitted(ts(10));
 		barrier.markSubmitted(ts(20));
 		barrier.markSubmitted(ts(15));
 
-		assertEquals(ts(20), barrier.awaitSubmitted());
-		barrier.awaitSubmittedThrough(ts(20));
-		assertThrows(FlushTimeoutException.class, () -> barrier.awaitSubmittedThrough(ts(21)));
+		assertEquals(ts(20), barrier.awaitSubmitted(deadline()));
+		barrier.awaitSubmittedThrough(ts(20), deadline());
+		assertThrows(FlushTimeoutException.class, () -> barrier.awaitSubmittedThrough(ts(21), deadline()));
 	}
 
 	@Test
 	void closeWakesWaitersWithDisconnectedException() throws Exception {
-		FlushBarrier barrier = new FlushBarrier(Duration.ofSeconds(30));
+		FlushBarrier barrier = new FlushBarrier();
 		barrier.markSubmitted(ts(10));
 
 		CountDownLatch failed = new CountDownLatch(1);
 		Thread waiter = Thread.ofPlatform().start(() -> {
 			try {
-				barrier.awaitSubmittedThrough(ts(20));
+				barrier.awaitSubmittedThrough(ts(20), longDeadline());
 				throw new AssertionError("Should have thrown");
 			} catch (DisconnectedException e) {
 				failed.countDown();
@@ -103,11 +111,11 @@ class FlushBarrierTest {
 
 	@Test
 	void awaitSubmittedThroughReturnsImmediatelyWhenAlreadySatisfied() throws Exception {
-		FlushBarrier barrier = new FlushBarrier(TIMEOUT);
+		FlushBarrier barrier = new FlushBarrier();
 		barrier.markSubmitted(ts(10));
 		barrier.markSubmitted(ts(30));
 
-		barrier.awaitSubmittedThrough(ts(20));
-		barrier.awaitSubmittedThrough(ts(30));
+		barrier.awaitSubmittedThrough(ts(20), deadline());
+		barrier.awaitSubmittedThrough(ts(30), deadline());
 	}
 }

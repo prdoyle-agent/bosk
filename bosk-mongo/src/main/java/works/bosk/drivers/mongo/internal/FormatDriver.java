@@ -134,7 +134,8 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * <em>Maintenance note:</em> This method's contract is pretty weird,
 	 * especially with its side effect. It's a struggle to make a clean separation
 	 * between the format driver and the main driver, and this particular compromise
-	 * was a consequence of encapsulating the revision tracking logic inside the format driver.
+	 * was a consequence of seeding the {@link DocumentFieldTracker} for diagnostics
+	 * while reading the state documents.
 	 * Hopefully some day we can arrive at a cleaner interface.
 	 * In the meantime, we've tried to hint at the significance by
 	 * calling this operation "load" instead of just "read".
@@ -155,10 +156,7 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * by using upsert or replace operations, for example.
 	 * <p>
 	 * The manifest is written by {@link MainDriver}, not here.
-	 * @param priorContents the desired state, with metadata representing a (possibly hypothetical)
-	 * "prior" state of the database; in particular, the revision numbers should be advanced
-	 * so that a {@link #flush} after a {@link MongoDriver#refurbish} succeeds in waiting
-	 * for the new state.
+	 * @param priorContents the desired state; the format driver writes it as given
 	 */
 	void writeAllState(StateAndMetadata<R> priorContents);
 
@@ -179,6 +177,7 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * replacement driver a different value
 	 */
 	Identifier epoch();
+
 
 	/**
 	 * Waits until all prior updates have been applied to the downstream driver.
