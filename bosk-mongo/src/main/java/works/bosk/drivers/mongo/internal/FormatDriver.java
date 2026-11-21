@@ -5,6 +5,8 @@ import com.mongodb.client.MongoClient;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import java.io.IOException;
 import org.bson.BsonDocument;
+import org.bson.BsonTimestamp;
+import org.jspecify.annotations.Nullable;
 import works.bosk.BoskContext;
 import works.bosk.Identifier;
 import works.bosk.Reference;
@@ -43,7 +45,27 @@ import works.bosk.drivers.mongo.status.MongoStatus;
  */
 sealed public interface FormatDriver<R extends StateTreeNode>
 	permits AbstractFormatDriver, DisconnectedDriver {
-	void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException;
+	/**
+	 * Processes one change event.
+	 *
+	 * @return the cluster time through which the local state has been applied as a
+	 * result of this event, or null if the event only advanced the receiver's
+	 * position (for example an intermediate event of a transaction, whose state
+	 * is applied when its final event arrives)
+	 */
+	@Nullable BsonTimestamp onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException;
+
+	/**
+	 * Records the position of the snapshot this driver loaded. The barrier
+	 * remains unloaded until {@link #onHasBeenApplied} is called.
+	 */
+	void installBarrier(BsonTimestamp loadTime);
+
+	/**
+	 * Records that the receiver has applied every event at or before the given
+	 * cluster time.
+	 */
+	void markApplied(BsonTimestamp appliedThrough);
 
 	/**
 	 * Describes how to replace the object referenced by {@code target}.

@@ -754,7 +754,11 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 					event.getOperationType(), eventTime, loadTime.get());
 				return;
 			}
-			currentFormatDriver().onEvent(event);
+			FormatDriver<R> driver = currentFormatDriver();
+			BsonTimestamp applied = driver.onEvent(event);
+			if (applied != null) {
+				driver.markApplied(applied);
+			}
 		}
 
 		private Object getDocumentKeyValue(ChangeStreamDocument<BsonDocument> event) {
@@ -1205,6 +1209,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		LOGGER.debug("publishFormatDriver({}) (was {})", newFormatDriver.getClass().getSimpleName(), currentFormatDriver().getClass().getSimpleName());
 		try {
 			driversLock.lock();
+			newFormatDriver.installBarrier(loadTime);
 			currentFormatDriver().close();
 			drivers = new Drivers<>(newFormatDriver, newUpdateDriver(newFormatDriver), Optional.of(loadTime));
 			LOGGER.debug("Signaling");
