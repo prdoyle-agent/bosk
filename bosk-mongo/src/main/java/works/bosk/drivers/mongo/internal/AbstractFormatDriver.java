@@ -487,6 +487,15 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * lines: an event after probe 2's start (the log is still growing), or probe 1
 	 * running dry (the log is quiescent). Either is a real event position that
 	 * covers everything submitted before the flush call.
+	 * <p>
+	 * Both finish lines rest on writes being acknowledged under
+	 * {@link com.mongodb.WriteConcern#MAJORITY} and change streams exposing only
+	 * majority-committed changes: probe 2 is opened after the flush call, so any
+	 * write whose submit returned before the call is visible to probe 1 by then.
+	 * <p>
+	 * If the submitted position has aged out of the oplog, the probe fails and the
+	 * caller disconnects and reloads, which is the intended recovery. Clamping the
+	 * start point would skip events the flush needs.
 	 */
 	private void awaitQuiescent(BsonTimestamp submittedThrough) throws FlushFailureException, InterruptedException {
 		MongoCollection<BsonDocument> raw = collection.rawCollection();
