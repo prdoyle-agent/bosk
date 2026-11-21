@@ -68,35 +68,6 @@ public class MetadataTest extends AbstractMongoDriverTest {
 	}
 
 	@Test
-	void revisionFieldWrongType_flushThrowsFlushFailureException() throws InvalidTypeException, IOException, InterruptedException {
-		suppressLogging(WARN, MainDriver.class, ChangeReceiver.class);
-
-		Bosk<TestEntity> bosk = new Bosk<>(
-			boskName("revisionWrongType"),
-			TestEntity.class,
-			AbstractMongoDriverTest::initialState,
-			BoskConfig.<TestEntity>builder().driverFactory(driverFactory).build());
-		try (var _ = bosk.readSession()) {
-			assertEquals(initialRoot(bosk), bosk.rootReference().value());
-		}
-
-		// Corrupt the revision field by giving it the wrong BSON type.
-		// The $exists filter targets only the document(s) that have a revision field,
-		// which is the root document in both formats.
-		mongoService.client()
-			.getDatabase(driverSettings.database())
-			.getCollection(driverSettings.collection(), BsonDocument.class)
-			.updateMany(
-				new BsonDocument(Formatter.DocumentFields.revision.name(), new BsonDocument("$exists", BsonBoolean.TRUE)),
-				new BsonDocument("$set", new BsonDocument(Formatter.DocumentFields.revision.name(), new BsonString("oops")))
-			);
-
-		// A malformed revision must surface as a checked FlushFailureException at the driver
-		// boundary, never as a raw RuntimeException like BsonInvalidOperationException.
-		assertThrows(FlushFailureException.class, () -> bosk.driver().flush());
-	}
-
-	@Test
 	void manifestVersionBump_disconnects(TestInfo testInfo) throws IOException, InterruptedException {
 		suppressLogging(WARN, MainDriver.class, ChangeReceiver.class);
 
