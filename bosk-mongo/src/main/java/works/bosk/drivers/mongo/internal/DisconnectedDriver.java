@@ -80,7 +80,7 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
-	public BsonTimestamp onEvent(ChangeStreamDocument<BsonDocument> event) {
+	public void onEvent(ChangeStreamDocument<BsonDocument> event) {
 		throw disconnected();
 	}
 
@@ -90,12 +90,7 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
-	public void markApplied(BsonTimestamp appliedThrough) {
-		// Nothing has been applied
-	}
-
-	@Override
-	public @Nullable BsonTimestamp appliedThrough() {
+	public @Nullable BsonTimestamp submittedThrough() {
 		return null;
 	}
 
@@ -115,7 +110,7 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
-	public void onHasBeenApplied(StateAndMetadata<R> stateAndMetadata) {
+	public void onHasBeenApplied() {
 		throw disconnected();
 	}
 

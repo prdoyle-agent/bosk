@@ -23,7 +23,7 @@ class FlushBarrierTest {
 		FlushBarrier barrier = new FlushBarrier(TIMEOUT);
 		barrier.install(ts(10));
 
-		assertThrows(FlushTimeoutException.class, barrier::awaitAppliedThrough);
+		assertThrows(FlushTimeoutException.class, barrier::awaitSubmittedThrough);
 	}
 
 	@Test
@@ -32,11 +32,11 @@ class FlushBarrierTest {
 		barrier.install(ts(10));
 		barrier.onHasBeenApplied();
 
-		assertEquals(ts(10), barrier.awaitAppliedThrough());
+		assertEquals(ts(10), barrier.awaitSubmittedThrough());
 	}
 
 	@Test
-	void markAppliedAdvancesAndWakesWaiters() throws Exception {
+	void markSubmittedAdvancesAndWakesWaiters() throws Exception {
 		FlushBarrier barrier = new FlushBarrier(TIMEOUT);
 		barrier.install(ts(10));
 		barrier.onHasBeenApplied();
@@ -55,31 +55,31 @@ class FlushBarrierTest {
 		Thread.sleep(50);
 		assertEquals(1, barrier.waiterCount());
 
-		barrier.markApplied(ts(20));
+		barrier.markSubmitted(ts(20));
 		assertTrue(done.await(1, TimeUnit.SECONDS));
 		waiter.join();
 	}
 
 	@Test
-	void markAppliedIsMonotone() throws Exception {
+	void markSubmittedIsMonotone() throws Exception {
 		FlushBarrier barrier = new FlushBarrier(TIMEOUT);
 		barrier.install(ts(10));
 		barrier.onHasBeenApplied();
-		barrier.markApplied(ts(20));
-		barrier.markApplied(ts(15));
+		barrier.markSubmitted(ts(20));
+		barrier.markSubmitted(ts(15));
 
-		assertEquals(ts(20), barrier.awaitAppliedThrough());
+		assertEquals(ts(20), barrier.awaitSubmittedThrough());
 		barrier.awaitThrough(ts(20));
 		assertThrows(FlushTimeoutException.class, () -> barrier.awaitThrough(ts(21)));
 	}
 
 	@Test
-	void markAppliedBeforeLoadDoesNotReleaseAwaitAppliedThrough() {
+	void markSubmittedBeforeLoadDoesNotReleaseAwaitSubmittedThrough() {
 		FlushBarrier barrier = new FlushBarrier(TIMEOUT);
 		barrier.install(ts(10));
-		barrier.markApplied(ts(20));
+		barrier.markSubmitted(ts(20));
 
-		assertThrows(FlushTimeoutException.class, barrier::awaitAppliedThrough);
+		assertThrows(FlushTimeoutException.class, barrier::awaitSubmittedThrough);
 	}
 
 	@Test
@@ -114,7 +114,7 @@ class FlushBarrierTest {
 		barrier.onHasBeenApplied();
 		barrier.install(ts(10));
 
-		assertEquals(ts(10), barrier.awaitAppliedThrough());
+		assertEquals(ts(10), barrier.awaitSubmittedThrough());
 		barrier.awaitThrough(ts(10));
 	}
 
@@ -123,7 +123,7 @@ class FlushBarrierTest {
 		FlushBarrier barrier = new FlushBarrier(TIMEOUT);
 		barrier.install(ts(10));
 		barrier.onHasBeenApplied();
-		barrier.markApplied(ts(30));
+		barrier.markSubmitted(ts(30));
 
 		barrier.awaitThrough(ts(20));
 		barrier.awaitThrough(ts(30));
