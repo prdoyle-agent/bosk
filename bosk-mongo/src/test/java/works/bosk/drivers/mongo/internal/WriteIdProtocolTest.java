@@ -30,6 +30,7 @@ import works.bosk.logback.ReplayLogsOnFailure;
 import works.bosk.testing.drivers.state.TestEntity;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static works.bosk.drivers.mongo.internal.AbstractFormatDriver.PART_WRITE_ID_PREFIX;
 import static works.bosk.drivers.mongo.internal.AbstractFormatDriver.TOPMOST_WRITE_ID_PREFIX;
@@ -108,6 +109,23 @@ class WriteIdProtocolTest extends AbstractMongoDriverTest {
 	}
 
 	@Test
+	void diagnosticsGoOnTopmostDocumentNotRoot() throws Exception {
+		Bosk<TestEntity> bosk = newRecordingBosk();
+		Refs refs = bosk.buildReferences(Refs.class);
+
+		try (var _ = bosk.context().withAttribute("test", "sub-document")) {
+			bosk.driver().submitReplacement(
+				refs.catalog().then(entity123).then(String.class, "string"), "changed");
+		}
+		bosk.driver().flush();
+
+		assertEquals("sub-document", diagnosticsOf(stateDocument("|catalog|123")),
+			"The topmost document must carry the transaction's diagnostics");
+		assertNull(diagnosticsOf(stateDocument("|")),
+			"The root must not carry diagnostics for a sub-document update");
+	}
+
+	@Test
 	void partMarkedUpdate_reconnectsAndReloads() throws Exception {
 		Bosk<TestEntity> bosk = newRecordingBosk();
 
@@ -159,6 +177,25 @@ class WriteIdProtocolTest extends AbstractMongoDriverTest {
 		return mongoService.client()
 			.getDatabase(driverSettings.database())
 			.getCollection(driverSettings.collection(), BsonDocument.class);
+	}
+
+	private BsonDocument stateDocument(String id) {
+		try (var cursor = collection().find(new BsonDocument("_id", new BsonString(id))).cursor()) {
+			return cursor.next();
+		}
+	}
+
+	private static String diagnosticsOf(BsonDocument document) {
+		BsonDocument diagnostics = document.getDocument(DocumentFields.diagnostics.name(), null);
+		if (diagnostics == null) {
+			return null;
+		}
+		BsonDocument attributes = diagnostics.getDocument("attributes", null);
+		if (attributes == null) {
+			return null;
+		}
+		BsonString value = attributes.getString("test", null);
+		return value == null ? null : value.getValue();
 	}
 
 	private static String rootString(Bosk<TestEntity> bosk) {
