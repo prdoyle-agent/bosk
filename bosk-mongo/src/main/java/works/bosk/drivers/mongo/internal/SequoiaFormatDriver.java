@@ -175,7 +175,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 	 * {@link MainDriver} writes).
 	 */
 	@Override
-	public @Nullable BsonTimestamp onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException {
+	public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException {
 		fieldTracker.processEvent(event);
 		assert event.getDocumentKey() != null;
 		if (isManifestID(event.getDocumentKey().get("_id"))) {
@@ -184,11 +184,13 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forSequoia(epoch));
-			return ignoredEventSubmittedTime(event);
+			submitPosition(ignoredEventSubmittedTime(event));
+			return;
 		}
 		if (!DOCUMENT_FILTER.equals(event.getDocumentKey())) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {}", event.getDocumentKey());
-			return ignoredEventSubmittedTime(event);
+			submitPosition(ignoredEventSubmittedTime(event));
+			return;
 		}
 		validateEventEpoch(event);
 		switch (event.getOperationType()) {
@@ -237,7 +239,13 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 				throw new UnprocessableEventException("Cannot process event", event.getOperationType());
 			}
 		}
-		return requireNonNull(event.getClusterTime());
+		barrier.markSubmitted(requireNonNull(event.getClusterTime()));
+	}
+
+	private void submitPosition(@Nullable BsonTimestamp position) {
+		if (position != null) {
+			barrier.markSubmitted(position);
+		}
 	}
 
 	/**

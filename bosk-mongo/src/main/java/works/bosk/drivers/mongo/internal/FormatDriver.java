@@ -46,15 +46,11 @@ import works.bosk.drivers.mongo.status.MongoStatus;
 sealed public interface FormatDriver<R extends StateTreeNode>
 	permits AbstractFormatDriver, DisconnectedDriver {
 	/**
-	 * Processes one change event.
-	 *
-	 * @return the cluster time through which the receiver has submitted this
-	 * event's changes downstream, or null if the event only advanced the
-	 * receiver's position (for example an intermediate event of a transaction,
-	 * whose changes are submitted when its final event arrives). An event that
-	 * needs nothing submitted is trivially submitted through.
+	 * Processes one change event and publishes the cluster time through which the
+	 * receiver has submitted its changes downstream. An event that needs nothing
+	 * submitted is trivially submitted through.
 	 */
-	@Nullable BsonTimestamp onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException;
+	void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException;
 
 	/**
 	 * Called when the change stream has no more events available. On a replica
@@ -69,12 +65,6 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * remains unloaded until {@link #onHasBeenApplied} is called.
 	 */
 	void installBarrier(BsonTimestamp loadTime);
-
-	/**
-	 * Records that the receiver has submitted every event at or before the given
-	 * cluster time.
-	 */
-	void markSubmitted(BsonTimestamp submittedThrough);
 
 	/**
 	 * @return the cluster time through which the receiver has submitted events, or
@@ -193,10 +183,10 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	Identifier epoch();
 
 	/**
-	 * Indicates that the given state has been {@link #flush() flushed} to the downstream driver already,
-	 * or are otherwise known to have been applied to the bosk state.
+	 * Indicates that the loaded state has been {@link #flush() flushed} to the downstream driver already,
+	 * or is otherwise known to have been applied to the bosk state.
 	 */
-	void onHasBeenApplied(StateAndMetadata<R> stateAndMetadata);
+	void onHasBeenApplied();
 
 	/**
 	 * Waits until all prior updates have been applied to the downstream driver.

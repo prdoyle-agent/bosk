@@ -341,7 +341,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			entireState = loaded.state().state();
 
 			// Hasn't technically been applied, but we're still initializing the Bosk, and its constructor won't return until the state has been applied
-			loaded.driver().onHasBeenApplied(loaded.state());
+			loaded.driver().onHasBeenApplied();
 
 			publishFormatDriver(loaded.driver(), loaded.snapshotTime());
 		} catch (UninitializedCollectionException e) {
@@ -710,7 +710,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				LOGGER.debug("Done submitting downstream");
 
 				downstream.flush();
-				loaded.driver().onHasBeenApplied(loaded.state());
+				loaded.driver().onHasBeenApplied();
 			} else {
 				LOGGER.debug("Running initialStateTask");
 				try {
@@ -762,10 +762,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 					event.getOperationType(), eventTime, submitted);
 				return;
 			}
-			BsonTimestamp stateSubmitted = driver.onEvent(event);
-			if (stateSubmitted != null) {
-				driver.markSubmitted(stateSubmitted);
-			}
+			driver.onEvent(event);
 		}
 
 		@Override

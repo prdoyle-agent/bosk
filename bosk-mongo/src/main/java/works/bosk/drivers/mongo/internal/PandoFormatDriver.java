@@ -449,10 +449,11 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 * {@link MainDriver} writes).
 	 */
 	@Override
-	public @Nullable BsonTimestamp onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException {
+	public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException {
 		if (isLockOnlyUpdate(event)) {
 			LOGGER.trace("Ignoring lock-only update on {}", event.getDocumentKey());
-			return ignoredEventSubmittedTime(event);
+			submitPosition(ignoredEventSubmittedTime(event));
+			return;
 		}
 		fieldTracker.processEvent(event);
 		assert event.getDocumentKey() != null;
@@ -463,16 +464,24 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forPando(format, epoch));
-			return ignoredEventSubmittedTime(event);
+			submitPosition(ignoredEventSubmittedTime(event));
+			return;
 		}
 		if (!(bsonDocumentID instanceof BsonString s) || !(s.getValue().contains("|"))) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {} type {}", event.getDocumentKey(), bsonDocumentID.getClass());
-			return ignoredEventSubmittedTime(event);
+			submitPosition(ignoredEventSubmittedTime(event));
+			return;
 		}
 		validateEventEpoch(event);
 
 		// This is an event we care about
-		return routeEvent(event);
+		submitPosition(routeEvent(event));
+	}
+
+	private void submitPosition(@Nullable BsonTimestamp position) {
+		if (position != null) {
+			barrier.markSubmitted(position);
+		}
 	}
 
 	/**
@@ -512,7 +521,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		String role = writeId == null ? null : writeId.getValue();
 		switch (event.getOperationType()) {
 			case UPDATE -> {
-				if (role != null && role.startsWith(SUBPART_WRITE_ID_PREFIX)) {
+				if (role != null && role.startsWith(PART_WRITE_ID_PREFIX)) {
 					throw new UnprocessableEventException(
 						"A sub-part write must be a REPLACE, not an UPDATE (" + role + ")",
 						event.getOperationType());
@@ -541,7 +550,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	private static void checkKnownWriteRole(@Nullable String role, ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException {
 		if (role != null
 			&& !role.startsWith(TOPMOST_WRITE_ID_PREFIX)
-			&& !role.startsWith(SUBPART_WRITE_ID_PREFIX)) {
+			&& !role.startsWith(PART_WRITE_ID_PREFIX)) {
 			throw new UnprocessableEventException("Unrecognized writeId " + role, event.getOperationType());
 		}
 	}
@@ -938,7 +947,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			.append(DocumentFields.epoch.name(), new BsonString(epoch.toString()))
 			// Written with a replace, so not the final event, but it needs a fresh
 			// writeId so an identical replacement of an orphan document is visible.
-			.append(DocumentFields.writeId.name(), newWriteId(SUBPART_WRITE_ID_PREFIX))
+			.append(DocumentFields.writeId.name(), newWriteId(PART_WRITE_ID_PREFIX))
 			.append(DocumentFields.diagnostics.name(), formatter.encodeDiagnostics(context.getAttributes()));
 		// The state goes last because it's the big field, and its size can change.
 		document.append(DocumentFields.state.name(), value);
@@ -1233,7 +1242,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			// state is unchanged. The receiver needs the full document of every
 			// part to assemble the replaced state; an identical replacement
 			// would otherwise not appear in the change stream at all.
-			part.put(DocumentFields.writeId.name(), newWriteId(SUBPART_WRITE_ID_PREFIX));
+			part.put(DocumentFields.writeId.name(), newWriteId(PART_WRITE_ID_PREFIX));
 			// We _must_ get the precise full document for sub-parts in the event
 			// stream, or we can't form the whole. Both an INSERT (when the part is
 			// absent) and a REPLACE (when it already exists) carry it, so one
