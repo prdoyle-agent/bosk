@@ -64,10 +64,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	final Duration flushTimeout;
 	final Identifier epoch;
 
-	final AtomicReference<FlushLock> flushLock = new AtomicReference<>(null);
 	final FlushBarrier barrier;
-	private final boolean flushBarrierEnabled;
-	private final boolean differentialFlush;
 
 	final DocumentFieldTracker fieldTracker = new DocumentFieldTracker();
 
@@ -78,9 +75,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		SessionCollection collection,
 		BoskDriver downstream,
 		Duration flushTimeout,
-		Identifier epoch,
-		boolean flushBarrierEnabled,
-		boolean differentialFlush
+		Identifier epoch
 	) {
 		this.rootRef = rootRef;
 		this.context = context;
@@ -89,8 +84,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		this.downstream = downstream;
 		this.flushTimeout = flushTimeout;
 		this.epoch = epoch;
-		this.flushBarrierEnabled = flushBarrierEnabled;
-		this.differentialFlush = differentialFlush;
 		this.barrier = new FlushBarrier(flushTimeout);
 	}
 
@@ -130,14 +123,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		if (bsm.state() == null) {
 			throw new IOException("No existing state in document");
 		}
-		// The new FlushLock must not consider the loaded revisions "already seen":
-		// MainDriver publishes this driver before applying the loaded state downstream,
-		// and a flush that failed during a disconnect and is retrying could wake up on the
-		// publish and, seeing the loaded revision already satisfied, report success while
-		// the in-memory state is still stale. Seeding the lock one revision short makes
-		// such flushes wait until MainDriver calls onHasBeenApplied, which advances the
-		// lock once the loaded state has actually been applied downstream.
-		replaceFlushLock(revisionsBefore(bsm.documentRevisions()));
 
 		R root;
 		try {
@@ -152,7 +137,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 
 	@Override
 	public void onHasBeenApplied(StateAndMetadata<R> stateAndMetadata) {
-		flushLock.get().finishedAll(stateAndMetadata.documentRevisions());
 		barrier.onHasBeenApplied();
 	}
 
@@ -166,29 +150,9 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		barrier.markApplied(appliedThrough);
 	}
 
-	/**
-	 * @return a copy of {@code revisions} with each revision decremented by one,
-	 * suitable for seeding a {@link FlushLock} before the loaded state has been
-	 * applied downstream
-	 */
-	static Map<BsonString, RevisionTuple> revisionsBefore(Map<BsonString, RevisionTuple> revisions) {
-		Map<BsonString, RevisionTuple> result = new HashMap<>(revisions.size());
-		revisions.forEach((documentId, revision) ->
-			result.put(documentId, new RevisionTuple(revision.incarnation(), revision.revision() - 1)));
-		return result;
-	}
-
-	/**
-	 * Must be called before {@link FormatDriver#onHasBeenApplied} or any event processing.
-	 *
-	 * @param applied the revision whose state has already been applied to the
-	 * local Bosk state, for each document, keyed by document ID. A flush returns
-	 * immediately for these and waits for anything newer. A load passes each
-	 * revision one short, because the loaded state is not applied until
-	 * {@link #onHasBeenApplied}.
-	 */
-	protected void replaceFlushLock(Map<BsonString, RevisionTuple> applied) {
-		flushLock.set(new FlushLock(applied, flushTimeout));
+	@Override
+	public @Nullable BsonTimestamp appliedThrough() {
+		return barrier.appliedThrough();
 	}
 
 	abstract BsonStateAndMetadata readBsonStateAndMetadata() throws InvalidCollectionContentsException;
@@ -204,21 +168,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * @return true if the update matched at least one document
 	 */
 	protected abstract boolean doUpdate(BsonDocument updateDoc, BsonDocument filter);
-
-	/**
-	 * Reads every state document's revision number and incarnation, in bottom-up
-	 * order (descendants before ancestors), for {@link #flush()} to wait on.
-	 * <p>
-	 * Descendants are read first so that, if a concurrent transaction removes a
-	 * descendant and bumps an ancestor, the ancestor read happens after the
-	 * removal and therefore observes the ancestor's new revision. Waiting then
-	 * proceeds top-down, so the ancestor's transaction is applied before its
-	 * descendants' revisions are interpreted.
-	 * <p>
-	 * Each document's epoch is checked against this driver's, so a collection that
-	 * has been reinitialized or refurbished since the driver loaded it fails the flush.
-	 */
-	protected abstract List<FlushLock.Target> readRevisionsToFlush() throws FlushFailureException, InterruptedException;
 
 	/**
 	 * The change to the topmost document of a transaction: it bumps that
@@ -502,21 +451,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	}
 
 	/**
-	 * Marks the given documents' revisions as applied, waking any flush waiting
-	 * for them.
-	 */
-	protected void finishedRevisions(Map<BsonString, RevisionTuple> revisions) {
-		flushLock.get().finishedAll(revisions);
-	}
-
-	/**
-	 * Marks one document's revision as applied, waking any flush waiting for it.
-	 */
-	protected void finishedRevision(BsonString documentId, RevisionTuple revision) {
-		flushLock.get().finished(documentId, revision);
-	}
-
-	/**
 	 * @return true if {@code documentId} identifies the root document, as
 	 * selected by {@link #rootDocumentsFilter()}
 	 */
@@ -532,41 +466,12 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 
 	@Override
 	public void flush() throws IOException, InterruptedException {
-		// Both paths read the latest committed state, so flush needs no session
+		// The probes read the latest committed state, so flush needs no session
 		// or transaction.
 		collection.requireNoTransaction();
-		if (flushBarrierEnabled && barrier.isInstalled()) {
-			flushViaBarrier();
-		} else {
-			List<FlushLock.Target> targets = readRevisionsToFlush();
-			LOGGER.debug("Revisions to flush: {}", targets);
-			flushLock.get().awaitAll(targets);
-		}
+		awaitQuiescent(barrier.awaitAppliedThrough());
 		LOGGER.debug("| Flush downstream");
 		downstream.flush();
-	}
-
-	private void flushViaBarrier() throws IOException, InterruptedException {
-		BsonTimestamp applied = barrier.awaitAppliedThrough();
-		if (differentialFlush) {
-			// Capture the revision targets before the barrier runs, then verify
-			// afterwards that the barrier did not return early. The scan is the
-			// oracle while the barrier is still new.
-			List<FlushLock.Target> targets = readRevisionsToFlush();
-			awaitQuiescent(applied);
-			assertTargetsApplied(targets);
-		} else {
-			awaitQuiescent(applied);
-		}
-	}
-
-	private void assertTargetsApplied(List<FlushLock.Target> targets) {
-		FlushLock lock = flushLock.get();
-		for (FlushLock.Target target : targets) {
-			if (!lock.alreadySeen(target.documentId(), target.revision())) {
-				throw new AssertionError("Barrier flush returned before " + target + " was applied");
-			}
-		}
 	}
 
 	/**
@@ -652,11 +557,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	@Override
 	public void close() {
 		LOGGER.debug("+ close()");
-		FlushLock lock = flushLock.get();
-		if (lock != null) {
-			// A driver that was created but never loaded its state has no FlushLock.
-			lock.close();
-		}
 		barrier.close();
 	}
 

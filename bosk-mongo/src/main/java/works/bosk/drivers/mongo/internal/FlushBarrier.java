@@ -121,6 +121,19 @@ class FlushBarrier {
 	}
 
 	/**
+	 * @return the position through which the receiver has applied events, or null
+	 * if the loaded state has not been applied yet
+	 */
+	@Nullable BsonTimestamp appliedThrough() {
+		lock.lock();
+		try {
+			return appliedThrough;
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	/**
 	 * Waits until the loaded snapshot has been applied, then returns the
 	 * position through which the receiver has applied events.
 	 */

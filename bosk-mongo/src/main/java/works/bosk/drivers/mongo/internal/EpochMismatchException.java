@@ -5,11 +5,11 @@ import works.bosk.exceptions.FlushFailureException;
 /**
  * A kind of {@link FlushFailureException} indicating that the database collection's
  * epoch does not match the one {@link AbstractFormatDriver} was created for,
- * meaning that {@link Formatter.DocumentFields#revision revision} numbers are no longer comparable.
- * This makes the {@link FlushLock} unreliable, and so we need to reload
- * the state from the database and reinitialize the {@link ChangeReceiver}.
+ * meaning that the documents it was tracking have been replaced.
+ * The state must be reloaded from the database and the {@link ChangeReceiver}
+ * reinitialized.
  */
-class EpochMismatchException extends RevisionDisruptedException {
+class EpochMismatchException extends FlushFailureException {
 	public EpochMismatchException(String message) {
 		super(message);
 	}

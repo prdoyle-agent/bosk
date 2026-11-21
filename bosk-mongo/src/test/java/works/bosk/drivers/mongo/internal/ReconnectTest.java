@@ -551,9 +551,9 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 	@Test
 	void interruptedFlush_doesNotDisconnectHealthyDriver(TestInfo testInfo) throws InvalidTypeException, IOException, InterruptedException {
 		// Regression test for a bug in doRetryableDriverOperation: an InterruptedException
-		// thrown by a driver operation (here, a flush interrupted while waiting on a
-		// FlushLock) used to be treated as a general failure, disconnecting a perfectly
-		// healthy driver and forcing a full reconnect cycle. An interrupt is not a
+		// thrown by a driver operation (here, a flush interrupted while waiting for the
+		// receiver to catch up) used to be treated as a general failure, disconnecting a
+		// perfectly healthy driver and forcing a full reconnect cycle. An interrupt is not a
 		// database-health problem, so the driver must stay connected and the operation
 		// should be retried.
 		//
@@ -654,9 +654,9 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		// Regression test for a race where, on reconnect, MainDriver publishes the new
 		// FormatDriver BEFORE it applies the freshly-loaded database state to the in-memory
 		// tree. A flush that failed during the disconnect and is retrying can wake up on
-		// the publish, find the new FlushLock's revision already satisfied (because
-		// loadAllState seeded it with the loaded revision), and return success while the
-		// in-memory state still holds the pre-reconnect contents.
+		// the publish and return success while the in-memory state still holds the
+		// pre-reconnect contents. The FlushBarrier's loaded flag prevents that: it is
+		// promoted only when onHasBeenApplied runs.
 		//
 		// We force a disconnect, write fresh state to the database while disconnected, and
 		// then hold the ChangeReceiver between publishFormatDriver and
