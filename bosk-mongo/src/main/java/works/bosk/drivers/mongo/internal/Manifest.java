@@ -18,7 +18,7 @@ import static works.bosk.drivers.mongo.MongoDriverSettings.DatabaseFormat.SEQUOI
  * @param epoch a UUID that changes when the collection is initialized or
  * refurbished into another format. It is recorded on every state document, so an
  * update can tell whether the format it was planned against is still current,
- * and a flush can tell whether the revision numbers it read are still meaningful
+ * and a flush that detects a changed epoch can reload instead of waiting
  * @param sequoia if present, indicates that the database is in the Sequoia format
  * @param pando if present, indicates that the database is in the Pando format and describes how it's configured
  */
