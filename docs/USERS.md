@@ -1033,7 +1033,7 @@ State documents carry three markers that are easy to confuse:
 
 A flush does not read these fields.
 It captures the receiver's submitted cluster time and probes the change stream
-for anything after that position.
+for anything after that cluster time.
 
 ##### Format evolution
 

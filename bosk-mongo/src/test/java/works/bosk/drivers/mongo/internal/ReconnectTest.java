@@ -631,7 +631,7 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 			});
 			flusher.start();
 
-			// Give the flush a moment to block on the flush lock, then interrupt it
+			// Give the flush a moment to block in the flush barrier, then interrupt it
 			Thread.sleep(2 * SHORT_TIMESCALE);
 			flusher.interrupt();
 
@@ -676,7 +676,7 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		//          await(driversChanged)
 		//   countDown(proceedWithReconnect)
 		//                                 onConnectionSucceeded
-		//                                   loadAllState (seeds the flush lock)
+		//                                   loadAllState (reads the snapshot)
 		//                                   publishFormatDriver (wakes the flush)
 		//     (flush retries against the   downstream.submitReplacement
 		//      new driver, and must        reconnectGate.signal()

@@ -134,6 +134,6 @@ Deleting an entry leaves its document behind but removes the container's stub
 the presence of the document alone does not mean the entry exists.
 
 `flush()` does not read state documents. It waits for the change receiver to
-submit events up to a position captured after the call, probing the change
-stream from the receiver's submitted position. Grafted updates therefore do not
+submit events up to a cluster time captured after the call, probing the change
+stream from the receiver's submitted cluster time. Grafted updates therefore do not
 make a flush read the whole collection.

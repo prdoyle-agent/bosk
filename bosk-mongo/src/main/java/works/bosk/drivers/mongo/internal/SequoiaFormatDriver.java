@@ -1,7 +1,5 @@
 package works.bosk.drivers.mongo.internal;
 
-import com.mongodb.MongoException;
-import com.mongodb.MongoInterruptedException;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import com.mongodb.client.model.changestream.OperationType;
@@ -30,11 +28,8 @@ import works.bosk.drivers.mongo.BsonSerializer;
 import works.bosk.drivers.mongo.MongoDriverSettings;
 import works.bosk.drivers.mongo.MongoDriverSettings.DatabaseFormat;
 import works.bosk.drivers.mongo.internal.BsonFormatter.DocumentFields;
-import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.InvalidTypeException;
 
-import static com.mongodb.client.model.Projections.fields;
-import static com.mongodb.client.model.Projections.include;
 import static java.util.Objects.requireNonNull;
 import static works.bosk.ReferenceUtils.isTaggedUnionCase;
 import static works.bosk.ReferenceUtils.requireNotTaggedUnionCase;
@@ -229,7 +224,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			} break;
 			case DELETE: {
 				// The document is gone. If it is re-created, its events arrive
-				// after the submitted position, so flushes still wait for the
+				// after the submitted cluster time, so flushes still wait for the
 				// re-initialized collection; the epoch detects a changed format.
 				LOGGER.debug("State document has been deleted");
 			} break;
@@ -242,7 +237,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 
 	/**
 	 * An ignored event changes no state. If it belongs to a transaction, the
-	 * transaction's final event publishes the position once the changes are
+	 * transaction's final event publishes the cluster time once the changes are
 	 * submitted; publishing here could let a flush return before those changes are
 	 * submitted.
 	 */
