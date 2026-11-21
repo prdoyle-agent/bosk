@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.bson.BsonDocument;
@@ -27,6 +28,7 @@ import org.bson.BsonInvalidOperationException;
 import org.bson.BsonNull;
 import org.bson.BsonObjectId;
 import org.bson.BsonString;
+import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.bson.conversions.Bson;
 import org.jspecify.annotations.NonNull;
@@ -109,7 +111,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			collection,
 			downstream,
 			flushTimeout,
-			epoch
+			epoch,
+			driverSettings.testing().flushBarrier(),
+			driverSettings.testing().verifyBarrierAgainstScan()
 		);
 		this.description = getClass().getSimpleName() + ": " + driverSettings;
 		this.settings = driverSettings;
@@ -471,10 +475,10 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 * {@link MainDriver} writes).
 	 */
 	@Override
-	public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
+	public EventOutcome onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
 		if (isLockOnlyUpdate(event)) {
 			LOGGER.trace("Ignoring lock-only update on {}", event.getDocumentKey());
-			return;
+			return EventOutcome.of(requireNonNull(event.getClusterTime()));
 		}
 		fieldTracker.processEvent(event);
 		assert event.getDocumentKey() != null;
@@ -485,11 +489,11 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forPando(format, epoch));
-			return;
+			return EventOutcome.of(requireNonNull(event.getClusterTime()));
 		}
 		if (!(bsonDocumentID instanceof BsonString s) || !(s.getValue().contains("|"))) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {} type {}", event.getDocumentKey(), bsonDocumentID.getClass());
-			return;
+			return EventOutcome.of(requireNonNull(event.getClusterTime()));
 		}
 		if (event.getOperationType() == DELETE && ROOT_DOCUMENT_ID.equals(bsonDocumentID)) {
 			throw new CollectionRewrittenException("Root document has been deleted", event.getOperationType());
@@ -497,20 +501,22 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		validateEventEpoch(event);
 
 		// This is an event we care about
-		routeEvent(event);
+		return EventOutcome.of(routeEvent(event));
 	}
 
-	private void routeEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException {
+
+	private @Nullable BsonTimestamp routeEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException {
 		if (event.getTxnNumber() == null) {
 			LOGGER.debug("Processing standalone event {} on {}", event.getOperationType(), event.getDocumentKey());
-			processTree(singletonList(event));
+			return processTree(singletonList(event));
 		} else {
 			demultiplexer.add(event);
 			if (isFinalEventOfTree(event)) {
 				LOGGER.debug("Processing final event {} on {}", event.getOperationType(), event.getDocumentKey());
-				processTree(demultiplexer.pop(event));
+				return processTree(demultiplexer.pop(event));
 			} else {
 				LOGGER.debug("Queueing event {} on {}", event.getOperationType(), event.getDocumentKey());
+				return null;
 			}
 		}
 	}
@@ -570,10 +576,17 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		return true;
 	}
 
-	private void processTree(List<ChangeStreamDocument<BsonDocument>> treeEvents) throws UnprocessableEventException {
+	private @Nullable BsonTimestamp processTree(List<ChangeStreamDocument<BsonDocument>> treeEvents) throws UnprocessableEventException {
 		if (treeEvents.isEmpty()) {
-			return;
+			return null;
 		}
+		// All events of a transaction share a cluster time, but the tree is the
+		// unit of application, so return the latest time among its events.
+		BsonTimestamp applied = treeEvents.stream()
+			.map(ChangeStreamDocument::getClusterTime)
+			.filter(Objects::nonNull)
+			.max(BsonTimestamp::compareTo)
+			.orElse(null);
 		// In the per-document revision design, the final event is always the
 		// topmost event: the write that changed the shallowest document's state
 		// also bumped its revision. (Initialization is the same: the root write
@@ -595,7 +608,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 					RevisionTuple revision = RevisionTuple.from(fullDocument);
 					if (flushLock.get().alreadySeen(docId, revision)) {
 						LOGGER.debug("Skipping revision {} for {}", revision, docId);
-						return;
+						return applied;
 					}
 
 					LOGGER.debug("Topmost event is {}", topmostEvent.getOperationType());
@@ -608,7 +621,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 					RevisionTuple revision = revisionFromUpdateEvent(docId, topmostEvent);
 					if (flushLock.get().alreadySeen(docId, revision)) {
 						LOGGER.debug("Skipping revision {} for {}", revision, docId);
-						return;
+						return applied;
 					}
 
 					LOGGER.debug("Topmost event is final event");
@@ -626,6 +639,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 				}
 			}
 		}
+		return applied;
 	}
 
 	/**

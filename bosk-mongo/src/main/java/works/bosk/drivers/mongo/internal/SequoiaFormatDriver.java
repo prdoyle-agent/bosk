@@ -16,6 +16,7 @@ import org.bson.BsonDocument;
 import org.bson.BsonInt64;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonString;
+import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -68,7 +69,9 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			collection,
 			downstream,
 			flushTimeout,
-			epoch
+			epoch,
+			driverSettings.testing().flushBarrier(),
+			driverSettings.testing().verifyBarrierAgainstScan()
 		);
 		this.description = getClass().getSimpleName() + ": " + driverSettings;
 	}
@@ -183,7 +186,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 	 * {@link MainDriver} writes).
 	 */
 	@Override
-	public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
+	public EventOutcome onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
 		fieldTracker.processEvent(event);
 		assert event.getDocumentKey() != null;
 		if (isManifestID(event.getDocumentKey().get("_id"))) {
@@ -192,11 +195,11 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forSequoia(epoch));
-			return;
+			return EventOutcome.of(requireNonNull(event.getClusterTime()));
 		}
 		if (!DOCUMENT_FILTER.equals(event.getDocumentKey())) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {}", event.getDocumentKey());
-			return;
+			return EventOutcome.of(requireNonNull(event.getClusterTime()));
 		}
 		validateEventEpoch(event);
 		switch (event.getOperationType()) {
@@ -214,7 +217,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 					// An INSERT or REPLACE can carry a revision this driver has already
 					// applied, for example a metadata-only rewrite or a restored document.
 					LOGGER.debug("Skipping revision {} for {}", revision, docId);
-					return;
+					return EventOutcome.of(requireNonNull(event.getClusterTime()));
 				}
 				MapValue<String> diagnosticAttributes = diagnosticAttributesFor(docId);
 				try (
@@ -252,7 +255,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 					) {
 						if (flushLock.get().alreadySeen(updateDocId, revision)) {
 							LOGGER.debug("Skipping revision {} for {}", revision, updateDocId);
-							return;
+							return EventOutcome.of(requireNonNull(event.getClusterTime()));
 						}
 
 						replaceUpdatedFields(updateDescription.getUpdatedFields());
@@ -272,7 +275,9 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 				throw new UnprocessableEventException("Cannot process event", event.getOperationType());
 			}
 		}
+		return EventOutcome.of(requireNonNull(event.getClusterTime()));
 	}
+
 
 	//
 	// MongoDB helpers

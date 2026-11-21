@@ -1,5 +1,7 @@
 package works.bosk.drivers.mongo.internal;
 
+import com.mongodb.MongoException;
+import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import com.mongodb.client.model.changestream.UpdateDescription;
 import com.mongodb.client.result.UpdateResult;
@@ -16,6 +18,7 @@ import org.bson.BsonInt64;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonNull;
 import org.bson.BsonString;
+import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -34,12 +37,16 @@ import works.bosk.drivers.mongo.status.StateStatus;
 import works.bosk.exceptions.FlushFailureException;
 import works.bosk.exceptions.InvalidTypeException;
 
+import static com.mongodb.client.model.Aggregates.match;
+import static com.mongodb.client.model.Aggregates.project;
+import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Projections.fields;
 import static com.mongodb.client.model.Projections.include;
 import static com.mongodb.client.model.changestream.OperationType.INSERT;
 import static com.mongodb.client.model.changestream.OperationType.REPLACE;
 import static java.util.Collections.newSetFromMap;
 import static java.util.Objects.requireNonNull;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.bson.BsonBoolean.FALSE;
 import static org.bson.BsonBoolean.TRUE;
 import static works.bosk.ReferenceUtils.isTaggedUnionCase;
@@ -58,6 +65,9 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	final Identifier epoch;
 
 	final AtomicReference<FlushLock> flushLock = new AtomicReference<>(null);
+	final FlushBarrier barrier;
+	private final boolean flushBarrierEnabled;
+	private final boolean verifyBarrierAgainstScan;
 
 	final DocumentFieldTracker fieldTracker = new DocumentFieldTracker();
 
@@ -68,7 +78,9 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		SessionCollection collection,
 		BoskDriver downstream,
 		Duration flushTimeout,
-		Identifier epoch
+		Identifier epoch,
+		boolean flushBarrierEnabled,
+		boolean verifyBarrierAgainstScan
 	) {
 		this.rootRef = rootRef;
 		this.context = context;
@@ -77,6 +89,9 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		this.downstream = downstream;
 		this.flushTimeout = flushTimeout;
 		this.epoch = epoch;
+		this.flushBarrierEnabled = flushBarrierEnabled;
+		this.verifyBarrierAgainstScan = verifyBarrierAgainstScan;
+		this.barrier = new FlushBarrier(flushTimeout);
 	}
 
 	@Override
@@ -138,6 +153,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	@Override
 	public void onHasBeenApplied(StateAndMetadata<R> stateAndMetadata) {
 		flushLock.get().finishedAll(stateAndMetadata.documentRevisions());
+	}
+
+	@Override
+	public void markSubmitted(BsonTimestamp position) {
+		barrier.markSubmitted(position);
 	}
 
 	/**
@@ -506,17 +526,120 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 
 	@Override
 	public void flush() throws IOException, InterruptedException {
-		// The revision read uses findLatest, which bypasses the session and reads
-		// the latest committed values, so flush needs no session or transaction.
+		// The revision read uses findLatest and the probes use the raw collection,
+		// so both bypass the session and read the latest committed values:
+		// flush needs no session or transaction.
 		collection.requireNoTransaction();
-		List<FlushLock.Target> targets = readRevisionsToFlush();
-		FlushLock lock = flushLock.get();
-
-		LOGGER.debug("Revisions to flush: {}", targets);
-		lock.awaitAll(targets);
+		if (flushBarrierEnabled) {
+			flushViaBarrier();
+		} else {
+			List<FlushLock.Target> targets = readRevisionsToFlush();
+			LOGGER.debug("Revisions to flush: {}", targets);
+			flushLock.get().awaitAll(targets);
+		}
 		LOGGER.debug("| Flush downstream");
 		downstream.flush();
 	}
+
+	private void flushViaBarrier() throws IOException, InterruptedException {
+		BsonTimestamp submitted = barrier.awaitSubmitted();
+		if (verifyBarrierAgainstScan) {
+			// Capture the revision targets before the barrier runs, then verify
+			// afterwards that the barrier did not return early, using the scan
+			// as the oracle.
+			List<FlushLock.Target> targets = readRevisionsToFlush();
+			awaitCaughtUpTo(submitted);
+			assertTargetsApplied(targets);
+		} else {
+			awaitCaughtUpTo(submitted);
+		}
+	}
+
+	private void assertTargetsApplied(List<FlushLock.Target> targets) {
+		FlushLock lock = flushLock.get();
+		for (FlushLock.Target target : targets) {
+			if (!lock.alreadySeen(target.documentId(), target.revision())) {
+				throw new AssertionError("Barrier flush returned before " + target + " was applied");
+			}
+		}
+	}
+
+	/**
+	 * Waits until the receiver's submitted cluster time is at or past a cluster
+	 * time captured after the flush call.
+	 * <p>
+	 * The ideal proof is an event at or after that cluster time. Probe 2 watches
+	 * for one and, if it appears, waits for the receiver to reach it. A quiescent
+	 * bosk, however, produces no events for probe 2 to see, so waiting for one
+	 * would block forever. Probe 1 covers that case by reading forward from the
+	 * receiver's position and waiting for the last event before quiescence.
+	 * <p>
+	 * Because activity comes in bursts separated by quiet periods, neither probe
+	 * is reliable on its own, so the loop alternates them and stops as soon as
+	 * either produces a bound. Each bound is finite, and so is the loop.
+	 */
+	private void awaitCaughtUpTo(BsonTimestamp submittedThrough) throws FlushFailureException, InterruptedException {
+		MongoCollection<BsonDocument> raw = collection.rawCollection();
+		try {
+			try (var probe1 = raw.watch(List.of(
+					match(gt("clusterTime", submittedThrough)),
+					project(include("clusterTime"))))
+				.startAtOperationTime(submittedThrough)
+				.batchSize(PROBE_BATCH_SIZE)
+				.maxAwaitTime(MIN_WAIT_MS, MILLISECONDS)
+				.cursor()) {
+
+				var first = probe1.tryNext();
+				if (first == null) {
+					LOGGER.debug("Flush probe found nothing pending");
+					return;
+				}
+
+				try (var probe2 = raw.watch(List.of(project(include("clusterTime"))))
+					.maxAwaitTime(MIN_WAIT_MS, MILLISECONDS)
+					.cursor()) {
+
+					BsonTimestamp last = requireNonNull(first.getClusterTime());
+					while (true) {
+						var marker = probe2.tryNext();
+						if (marker != null) {
+							barrier.awaitSubmittedThrough(max(last, requireNonNull(marker.getClusterTime())));
+							return;
+						}
+						while (probe1.available() > 0) {
+							last = max(last, requireNonNull(probe1.next().getClusterTime()));
+						}
+						var event = probe1.tryNext();
+						if (event == null) {
+							barrier.awaitSubmittedThrough(last);
+							return;
+						}
+						last = max(last, requireNonNull(event.getClusterTime()));
+					}
+				}
+			}
+		} catch (MongoException e) {
+			throw new FlushFailureException("Flush probe failed", e);
+		}
+	}
+
+	private static BsonTimestamp max(BsonTimestamp a, BsonTimestamp b) {
+		return a.compareTo(b) >= 0 ? a : b;
+	}
+
+	/**
+	 * The shortest poll we can ask for. A zero {@code maxAwaitTime} leaves the
+	 * server's default, which for a tailable cursor is 1000ms, so the probes ask
+	 * for 1ms instead.
+	 */
+	private static final long MIN_WAIT_MS = 1;
+
+	/**
+	 * How many events probe 1 asks for per round trip. The loop drains whatever
+	 * is available and stops at the first quiet moment, so a bigger batch would
+	 * only fetch events past the point where the flush finishes.
+	 */
+	private static final int PROBE_BATCH_SIZE = 100;
 
 	/**
 	 * Checks that {@code document} carries this driver's epoch.
@@ -544,6 +667,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			// A driver that was created but never loaded its state has no FlushLock.
 			lock.close();
 		}
+		barrier.close();
 	}
 
 	protected BsonDocument initialDocument(BsonValue initialState, RevisionTuple revision, BsonString documentId) {
