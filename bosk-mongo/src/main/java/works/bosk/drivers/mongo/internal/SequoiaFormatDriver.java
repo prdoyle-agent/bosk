@@ -69,9 +69,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			collection,
 			downstream,
 			flushTimeout,
-			epoch,
-			driverSettings.testing().flushBarrier(),
-			driverSettings.testing().verifyBarrierAgainstScan()
+			epoch
 		);
 		this.description = getClass().getSimpleName() + ": " + driverSettings;
 	}
@@ -155,8 +153,6 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 
 	@Override
 	public void writeAllState(StateAndMetadata<R> priorContents) {
-		replaceFlushLock(priorContents.documentRevisions());
-
 		// Sequoia has only one document
 		BsonValue initialState = formatter.object2bsonValue(priorContents.state(), rootRef.targetType());
 		RevisionTuple newRevision = RevisionTuple.nextAfter(
@@ -175,9 +171,6 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 		LOGGER.trace("| Options: {}", options);
 		UpdateResult result = collection.updateOne(filter, update, options);
 		LOGGER.debug("| Result: {}", result);
-
-		// Update the state that we "know about"
-		finishedRevision(DOCUMENT_ID, newRevision);
 	}
 
 	/**
@@ -195,12 +188,12 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forSequoia(epoch));
-			markSubmitted(requireNonNull(event.getClusterTime()));
+			submitIgnoredPosition(event);
 			return;
 		}
 		if (!DOCUMENT_FILTER.equals(event.getDocumentKey())) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {}", event.getDocumentKey());
-			markSubmitted(requireNonNull(event.getClusterTime()));
+			submitIgnoredPosition(event);
 			return;
 		}
 		validateEventEpoch(event);
@@ -214,14 +207,6 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 					throw new UnprocessableEventException("Missing fullDocument", event.getOperationType());
 				}
 				BsonString docId = documentIdOf(event);
-				RevisionTuple revision = RevisionTuple.from(fullDocument);
-				if (flushLock.get().alreadySeen(docId, revision)) {
-					// An INSERT or REPLACE can carry a revision this driver has already
-					// applied, for example a metadata-only rewrite or a restored document.
-					LOGGER.debug("Skipping revision {} for {}", revision, docId);
-					markSubmitted(requireNonNull(event.getClusterTime()));
-			return;
-				}
 				MapValue<String> diagnosticAttributes = diagnosticAttributesFor(docId);
 				try (
 					var _ = context.withOnly(diagnosticAttributes)
@@ -233,46 +218,26 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 					R newRoot = formatter.document2object(state, rootRef);
 					LOGGER.debug("| Replace {}", rootRef);
 					downstream.submitReplacement(rootRef, newRoot);
-					finishedRevision(docId, revision);
 				}
 			} break;
 			case UPDATE: {
 				UpdateDescription updateDescription = event.getUpdateDescription();
 				if (updateDescription != null) {
 					BsonString updateDocId = documentIdOf(event);
-					BsonDocument updatedFields = updateDescription.getUpdatedFields();
-					BsonInt64 revisionValue = updatedFields.getInt64(DocumentFields.revision.name(), null);
-					if (revisionValue == null) {
-						throw new UnprocessableEventException("Sequoia update does not carry a revision", event.getOperationType());
-					}
-					BsonString incarnationValue = updatedFields.getString(DocumentFields.incarnation.name(), null);
-					RevisionTuple revision = new RevisionTuple(
-						incarnationValue == null
-							? requireNonNull(flushLock.get().currentIncarnation(updateDocId), "Current incarnation")
-							: incarnationValue.getValue(),
-						revisionValue.longValue());
-
 					MapValue<String> diagnosticAttributes = diagnosticAttributesFor(updateDocId);
 					try (
 						var _ = context.withOnly(diagnosticAttributes)
 					) {
-						if (flushLock.get().alreadySeen(updateDocId, revision)) {
-							LOGGER.debug("Skipping revision {} for {}", revision, updateDocId);
-							markSubmitted(requireNonNull(event.getClusterTime()));
-			return;
-						}
-
 						replaceUpdatedFields(updateDescription.getUpdatedFields());
 						deleteRemovedFields(updateDescription.getRemovedFields(), event.getOperationType());
 					}
-					finishedRevision(updateDocId, revision);
 				}
 			} break;
 			case DELETE: {
 				// The revision number and incarnation have been deleted along with
-				// the document. We deliberately don't clear the applied revisions:
-				// the re-created document's revision and the epoch together
-				// ensure that flushes still wait for the re-initialized collection.
+				// the document. The re-created document's revision and the epoch
+				// together ensure that flushes still wait for the re-initialized
+				// collection.
 				LOGGER.debug("Document containing the revision has been deleted");
 			} break;
 			default: {
@@ -282,6 +247,10 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 		markSubmitted(requireNonNull(event.getClusterTime()));
 	}
 
+	@Override
+	protected BsonTimestamp ignoredEventSubmittedTime(ChangeStreamDocument<BsonDocument> event) {
+		return requireNonNull(event.getClusterTime());
+	}
 
 	//
 	// MongoDB helpers
@@ -295,36 +264,6 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 	@Override
 	public BsonDocument rootDocumentsFilter() {
 		return DOCUMENT_FILTER;
-	}
-
-	@Override
-	protected List<FlushLock.Target> readRevisionsToFlush() throws FlushFailureException, InterruptedException {
-		LOGGER.debug("readRevisionsToFlush");
-		try (DocCursor cursor = collection
-			.findLatest(documentFilter(rootRef))
-			.limit(1)
-			.projection(fields(include(
-				"_id",
-				DocumentFields.epoch.name(),
-				DocumentFields.incarnation.name(),
-				DocumentFields.revision.name())))
-			.cursor()
-		) {
-			if (!cursor.hasNext()) {
-				throw new RevisionFieldDisruptedException("No state document found");
-			}
-			BsonDocument document = cursor.next();
-			checkEpoch(document);
-			BsonString id = document.getString("_id");
-			return List.of(new FlushLock.Target(id, RevisionTuple.from(document)));
-		} catch (MongoInterruptedException e) {
-			Thread.interrupted();
-			InterruptedException exception = new InterruptedException("Interrupted while reading revisions");
-			exception.initCause(e);
-			throw exception;
-		} catch (MongoException e) {
-			throw new FlushFailureException("Failed to read revisions", e);
-		}
 	}
 
 	/**

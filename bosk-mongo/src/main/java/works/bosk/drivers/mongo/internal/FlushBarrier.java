@@ -56,16 +56,24 @@ class FlushBarrier {
 	 * This assumes the change stream delivers events in non-decreasing
 	 * cluster-time order, so nothing older can still arrive.
 	 */
-	synchronized void markSubmitted(BsonTimestamp position) {
+	synchronized void markSubmitted(BsonTimestamp submittedThrough) {
 		if (closed) {
-			LOGGER.debug("Closed FlushBarrier ignoring cluster time {} [{}]", position, identityHashCode(this));
+			LOGGER.debug("Closed FlushBarrier ignoring cluster time {} [{}]", submittedThrough, identityHashCode(this));
 			return;
 		}
-		if (submittedThrough == null || position.compareTo(submittedThrough) > 0) {
-			LOGGER.trace("Submitted through {} [{}]", position, identityHashCode(this));
-			submittedThrough = position;
+		if (this.submittedThrough == null || submittedThrough.compareTo(this.submittedThrough) > 0) {
+			LOGGER.trace("Submitted through {} [{}]", submittedThrough, identityHashCode(this));
+			this.submittedThrough = submittedThrough;
 			notifyAll();
 		}
+	}
+
+	/**
+	 * @return the cluster time through which the receiver has submitted events, or null
+	 * if no position has been recorded yet
+	 */
+	synchronized @Nullable BsonTimestamp submittedThrough() {
+		return submittedThrough;
 	}
 
 	/**
