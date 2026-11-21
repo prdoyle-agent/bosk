@@ -16,10 +16,10 @@ import static java.util.Objects.requireNonNull;
  * {@link AbstractFormatDriver#flush() flush} wait for the receiver to reach a
  * given cluster time.
  * <p>
- * The receiver calls {@link #markSubmitted} with an event's cluster time only
- * after it has submitted that event's changes downstream, if any. For a
- * transaction, it marks the cluster time of the write marked {@code top:}, once
- * the whole tree's changes have been submitted.
+ * The receiver calls {@link #markSubmitted} once an event's changes have been
+ * submitted. A transaction is submitted as a whole at its topmost write; a
+ * standalone event is submitted on its own. Ignored events and sub-part writes
+ * contribute no position: they change nothing downstream.
  * <p>
  * This treats a cluster time as a cut: once the barrier reaches T, nothing at or
  * before T remains to be submitted. That assumes no two events a flush waits for

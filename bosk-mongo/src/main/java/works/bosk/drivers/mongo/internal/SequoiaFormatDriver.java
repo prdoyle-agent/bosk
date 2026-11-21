@@ -14,6 +14,7 @@ import org.bson.BsonDocument;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonString;
 import org.bson.BsonValue;
+import org.bson.conversions.Bson;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -121,7 +122,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 	}
 
 	@Override
-	BsonStateAndMetadata readBsonStateAndMetadata() throws InvalidCollectionContentsException {
+	BsonDocument readBsonState() throws InvalidCollectionContentsException {
 		try (DocCursor cursor = collection
 			.find(documentFilter(rootRef))
 			.limit(1)
@@ -130,12 +131,8 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			BsonDocument document = cursor.next();
 			validateEpoch(document);
 			BsonString id = document.getString("_id");
-			RevisionTuple revision = RevisionTuple.from(document);
 			fieldTracker.seed(id, document);
-			return new BsonStateAndMetadata(
-				document.getDocument(DocumentFields.state.name()),
-				Map.of(id, revision)
-			);
+			return document.getDocument(DocumentFields.state.name());
 		} catch (NoSuchElementException e) {
 			throw new InvalidCollectionContentsException(SEQUOIA, "State document not found: " + DOCUMENT_ID, e);
 		} catch (BsonInvalidOperationException e) {
@@ -145,15 +142,13 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 	}
 
 	@Override
-	public void writeAllState(StateAndMetadata<R> priorContents) {
+	public void writeAllState(R state) {
 		// Sequoia has only one document
-		BsonValue initialState = formatter.object2bsonValue(priorContents.state(), rootRef.targetType());
-		RevisionTuple newRevision = RevisionTuple.nextAfter(
-			priorContents.documentRevisions().get(DOCUMENT_ID));
+		BsonValue initialState = formatter.object2bsonValue(state, rootRef.targetType());
 
 		// Note: the manifest is written by MainDriver, so the caller must have started
 		// a transaction that makes this state document write and the manifest write atomic.
-		BsonDocument document = initialDocument(initialState, newRevision, DOCUMENT_ID);
+		BsonDocument document = initialDocument(initialState, DOCUMENT_ID);
 		fieldTracker.seed(DOCUMENT_ID, document);
 		BsonDocument update = new BsonDocument("$set", document);
 		BsonDocument filter = documentFilter(rootRef);
@@ -181,12 +176,10 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forSequoia(epoch));
-			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		if (!DOCUMENT_FILTER.equals(event.getDocumentKey())) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {}", event.getDocumentKey());
-			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		validateEventEpoch(event);
@@ -227,17 +220,23 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 				}
 			} break;
 			case DELETE: {
-				// The revision number and incarnation have been deleted along with
-				// the document. The re-created document's revision and the epoch
-				// together ensure that flushes still wait for the re-initialized
-				// collection.
-				LOGGER.debug("Document containing the revision has been deleted");
+				// The document is gone. If it is re-created, its events arrive
+				// after the submitted cluster time, so flushes still wait for the
+				// re-initialized collection; the epoch detects a changed format.
+				LOGGER.debug("State document has been deleted");
 			} break;
 			default: {
 				throw new UnprocessableEventException("Cannot process event", event.getOperationType());
 			}
 		}
 		markSubmitted(requireNonNull(event.getClusterTime()));
+	}
+
+	@Override
+	protected Bson stateWriteFilter() {
+		// Sequoia keeps the whole state in the root document, which is written
+		// by a standalone update.
+		return DOCUMENT_FILTER;
 	}
 
 	//

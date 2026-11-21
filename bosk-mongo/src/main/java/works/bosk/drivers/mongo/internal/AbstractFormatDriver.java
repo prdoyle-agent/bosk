@@ -10,16 +10,15 @@ import com.mongodb.client.result.UpdateResult;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.bson.BsonDocument;
-import org.bson.BsonInt64;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonNull;
 import org.bson.BsonString;
 import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
+import org.bson.conversions.Bson;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,6 +38,7 @@ import works.bosk.exceptions.InvalidTypeException;
 
 import static com.mongodb.client.model.Aggregates.match;
 import static com.mongodb.client.model.Aggregates.project;
+import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Projections.fields;
 import static com.mongodb.client.model.Projections.include;
@@ -95,11 +95,9 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	@Override
 	public MongoStatus readStatus() {
 		try {
-			BsonStateAndMetadata dbInfo = readBsonStateAndMetadata();
-			BsonDocument dbState = dbInfo.state();
+			BsonDocument dbState = readBsonState();
 			var inMemoryState = formatter.object2bsonValue(rootRef.valueIfExists(), rootRef.targetType());
 			var stateStatus = new StateStatus(
-				rootRevision(dbInfo).revision(),
 				formatter.bsonValueBinarySize(dbState),
 				new BsonComparator().difference(inMemoryState, dbState)
 			);
@@ -118,21 +116,18 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	}
 
 	@Override
-	public StateAndMetadata<R> loadAllState() throws IOException, InvalidCollectionContentsException {
-		BsonStateAndMetadata bsm = readBsonStateAndMetadata();
-		if (bsm.state() == null) {
+	public R loadAllState() throws IOException, InvalidCollectionContentsException {
+		BsonDocument stateDocument = readBsonState();
+		if (stateDocument == null) {
 			throw new IOException("No existing state in document");
 		}
 
-		R root;
 		try {
-			root = formatter.document2object(bsm.state(), rootRef);
+			return formatter.document2object(stateDocument, rootRef);
 		} catch (BsonInvalidOperationException e) {
 			// Only this exception means the data is bad; the others mean the code is bad.
 			throw new InvalidCollectionContentsException(format(), "State document could not be decoded", e);
 		}
-
-		return new StateAndMetadata<>(root, bsm.documentRevisions());
 	}
 
 	@Override
@@ -145,7 +140,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		return barrier.submittedThrough();
 	}
 
-	abstract BsonStateAndMetadata readBsonStateAndMetadata() throws InvalidCollectionContentsException;
+	abstract BsonDocument readBsonState() throws InvalidCollectionContentsException;
 
 	/**
 	 * @return a filter selecting the state document corresponding to {@code documentRef}
@@ -160,22 +155,19 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	protected abstract boolean doUpdate(BsonDocument updateDoc, BsonDocument filter);
 
 	/**
-	 * The change to the topmost document of a transaction: it bumps that
-	 * document's revision and records the current diagnostic attributes.
-	 * <p>
-	 * The resulting update document is meant to be applied to the filter that
-	 * selects the topmost document. Other writes in the same transaction must not
-	 * bump a revision.
+	 * The change to the topmost document of a transaction: it writes a fresh
+	 * {@link DocumentFields#writeId writeId} with the {@code top:} role and
+	 * records the current diagnostic attributes. Other writes in the same
+	 * transaction must not use the {@code top:} role.
 	 */
-	protected BsonDocument revisionBump() {
-		return new BsonDocument()
-			.append("$inc", new BsonDocument(DocumentFields.revision.name(), new BsonInt64(1)))
-			.append("$set", new BsonDocument()
-				.append(
-					DocumentFields.diagnostics.name(),
-					formatter.encodeDiagnostics(context.getAttributes())
-				)
-			);
+	protected BsonDocument topmostWrite() {
+		return new BsonDocument("$set", new BsonDocument()
+			.append(DocumentFields.writeId.name(), WriteRole.TOPMOST.newWriteId())
+			.append(
+				DocumentFields.diagnostics.name(),
+				formatter.encodeDiagnostics(context.getAttributes())
+			)
+		);
 	}
 
 	/**
@@ -294,7 +286,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	protected <T> BsonDocument replacementDoc(Reference<T> target, BsonValue value, Reference<?> startingRef) {
 		String key = dottedFieldNameOf(target, startingRef);
 		LOGGER.debug("| Set field {}: {}", key, value);
-		BsonDocument result = revisionBump();
+		BsonDocument result = topmostWrite();
 		result.getDocument("$set").append(key, value);
 		return result;
 	}
@@ -303,7 +295,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		assert target.isDeletable(): "Cannot delete a non-deletable reference: " + target;
 		String key = dottedFieldNameOf(target, startingRef);
 		LOGGER.debug("| Unset field {}", key);
-		return revisionBump().append("$unset", new BsonDocument(key, BsonNull.VALUE));
+		return topmostWrite().append("$unset", new BsonDocument(key, BsonNull.VALUE));
 	}
 
 	/**
@@ -440,12 +432,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		LOGGER.debug("Ignoring benign manifest change event");
 	}
 
-	private RevisionTuple rootRevision(BsonStateAndMetadata bsm) {
-		return requireNonNull(
-			bsm.documentRevisions().get(rootDocumentsFilter().getString("_id")),
-			"Root document revision");
-	}
-
 	@Override
 	public void flush() throws IOException, InterruptedException {
 		// The state check reads the raw collection with local read concern, so it
@@ -501,6 +487,12 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	}
 
 	/**
+	 * Selects the writes that complete a Bosk change in this format. A flush
+	 * waits for these and ignores every other event.
+	 */
+	protected abstract Bson stateWriteFilter();
+
+	/**
 	 * Waits until the receiver's submitted cluster time is at or past a cluster
 	 * time captured after the flush call.
 	 * <p>
@@ -528,7 +520,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		MongoCollection<BsonDocument> raw = collection.rawCollection();
 		try {
 			try (var probe1 = raw.watch(List.of(
-					match(gt("clusterTime", submittedThrough)),
+					match(and(gt("clusterTime", submittedThrough), stateWriteFilter())),
 					project(include("clusterTime"))))
 				.startAtOperationTime(submittedThrough)
 				.batchSize(PROBE_BATCH_SIZE)
@@ -542,7 +534,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 				}
 
 				checkDeadline(deadlineNanos);
-				try (var probe2 = raw.watch(List.of(project(include("clusterTime"))))
+				try (var probe2 = raw.watch(List.of(match(stateWriteFilter()), project(include("clusterTime"))))
 					.maxAwaitTime(MIN_WAIT_MS, MILLISECONDS)
 					.cursor()) {
 
@@ -615,11 +607,14 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		barrier.close();
 	}
 
-	protected BsonDocument initialDocument(BsonValue initialState, RevisionTuple revision, BsonString documentId) {
+	protected BsonDocument initialDocument(BsonValue initialState, BsonString documentId) {
 		BsonDocument fieldValues = new BsonDocument("_id", documentId);
 
 		fieldValues.put(DocumentFields.epoch.name(), new BsonString(epoch.toString()));
-		revision.putInto(fieldValues);
+		// This is the topmost write of the initialization, so it carries a fresh
+		// writeId. The write may be an INSERT (a new collection) or an UPDATE
+		// (leftover documents); the marker makes an UPDATE recognizable as final.
+		fieldValues.put(DocumentFields.writeId.name(), WriteRole.TOPMOST.newWriteId());
 		fieldValues.put(DocumentFields.diagnostics.name(), formatter.encodeDiagnostics(context.getAttributes()));
 		// The state goes last because it's the big field, and its size can change.
 		fieldValues.put(DocumentFields.state.name(), initialState);
@@ -630,14 +625,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	protected boolean isManifestID(BsonValue documentId) {
 		return MANIFEST_ID.equals(documentId);
 	}
-
-	/**
-	 * Low-level version of {@link StateAndMetadata}.
-	 */
-	record BsonStateAndMetadata(
-		BsonDocument state,
-		Map<BsonString, RevisionTuple> documentRevisions
-	){}
 
 	/**
 	 * Fails unless {@code target} is a reference that the {@link BoskDriver}
