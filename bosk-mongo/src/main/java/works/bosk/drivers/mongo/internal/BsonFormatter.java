@@ -320,9 +320,11 @@ public class BsonFormatter {
 		 * Every write includes it in its filter, so a write planned against a
 		 * format that has since been refurbished away matches nothing.
 		 * <p>
-		 * A flush compares it to the epoch the driver read from the manifest,
-		 * because a collection that has been deleted and reinitialized may reuse
-		 * document identities the driver has already seen.
+		 * An INSERT or REPLACE carrying a different epoch means this driver's view
+		 * of the collection is stale, so the receiver reloads. An UPDATE that
+		 * modifies it is rejected. A collection that has been deleted and
+		 * reinitialized may otherwise reuse document identities the driver has
+		 * already seen.
 		 * <p>
 		 * This field is required on every state document.
 		 */
@@ -346,11 +348,9 @@ public class BsonFormatter {
 		/**
 		 * A fresh identifier written by each write that stores state: the topmost
 		 * document of an update, and every sub-part document written with it.
-		 * Its presence in an event identifies the write. Its value is a role
-		 * prefix ({@code top:} or {@code part:}) followed by a fresh ObjectId.
-		 * The receiver uses the prefix only to check that its inference about the
-		 * event's role matches what the writer intended; identifiers are never
-		 * ordered or compared.
+		 * Its value is a role prefix ({@code top:} or {@code part:}) followed by
+		 * a fresh ObjectId. The receiver decides the final event solely by the
+		 * {@code top:} role; identifiers are never ordered or compared.
 		 * <p>
 		 * It must be a fresh value every time: MongoDB reports only fields whose
 		 * value changed, and a write that changes nothing produces no change event.
@@ -359,10 +359,11 @@ public class BsonFormatter {
 		 * marker its replacement would produce no event, and the receiver would
 		 * not have the full document it needs to assemble the replaced state.
 		 * <p>
-		 * The receiver recognizes the final event of a transaction as an
-		 * {@code UPDATE} carrying this field, or a root {@code INSERT},
-		 * {@code REPLACE} or {@code DELETE}. Sub-part writes are {@code REPLACE}s,
-		 * so their {@code part:} marker is not mistaken for the final event.
+		 * The receiver recognizes the final event of a transaction as the event
+		 * carrying a {@code top:} marker. Sub-part writes carry {@code part:} and
+		 * are never final. A root {@code DELETE} cannot carry a marker; if it ends
+		 * a transaction, no final event arrives and the receiver reconnects once
+		 * the change stream is caught up.
 		 * Lock-only writes must not set it.
 		 */
 		writeId,

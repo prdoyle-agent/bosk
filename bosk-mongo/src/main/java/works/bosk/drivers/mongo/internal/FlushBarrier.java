@@ -90,6 +90,8 @@ class FlushBarrier {
 	/**
 	 * Records that the receiver has submitted every event at or before
 	 * {@code submittedThrough}, waking any flush waiting for such a position.
+	 * This assumes the change stream delivers events in non-decreasing cluster-time
+	 * order, so nothing older can still arrive.
 	 */
 	void markSubmitted(BsonTimestamp submittedThrough) {
 		lock.lock();
