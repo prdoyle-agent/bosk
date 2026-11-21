@@ -3,10 +3,8 @@ package works.bosk.drivers.mongo.internal;
 import com.mongodb.client.MongoCollection;
 import java.io.IOException;
 import java.util.stream.Stream;
-import org.bson.BsonBoolean;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
-import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterEach;
@@ -25,7 +23,6 @@ import works.bosk.junit.InjectorMethod;
 import works.bosk.logback.ReplayLogsOnFailure;
 import works.bosk.testing.drivers.state.TestEntity;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.slf4j.event.Level.WARN;
 import static works.bosk.TypeValidation.validateType;
@@ -33,7 +30,7 @@ import static works.bosk.testing.BoskTestUtils.boskName;
 
 /**
  * Tests the collection metadata the driver depends on: the manifest, and the
- * document fields other than {@code state} (such as the revision). The driver
+ * document fields other than {@code state} (such as the epoch and writeId). The driver
  * must detect corrupted or incompatible metadata and surface it as a checked
  * failure rather than misbehaving.
  */
@@ -89,11 +86,6 @@ public class MetadataTest extends AbstractMongoDriverTest {
 		collection.updateOne(
 			new BsonDocument("_id", new BsonString(MANIFEST_ID)),
 			new BsonDocument("$inc", new BsonDocument("version", new BsonInt32(1)))
-		);
-		// Must also bump the revision number or else flush rightly does nothing
-		collection.updateOne(
-			rootDocumentsFilter(),
-			new BsonDocument("$inc", new BsonDocument("revision", new BsonInt64(1)))
 		);
 
 		LOGGER.debug("Flush should throw");
