@@ -193,10 +193,10 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	Identifier epoch();
 
 	/**
-	 * Indicates that the given state has been {@link #flush() flushed} to the downstream driver already,
-	 * or are otherwise known to have been applied to the bosk state.
+	 * Indicates that the loaded state has been {@link #flush() flushed} to the downstream driver already,
+	 * or is otherwise known to have been applied to the bosk state.
 	 */
-	void onHasBeenApplied(StateAndMetadata<R> stateAndMetadata);
+	void onHasBeenApplied();
 
 	/**
 	 * Waits until all prior updates have been applied to the downstream driver.

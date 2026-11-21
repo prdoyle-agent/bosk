@@ -328,7 +328,12 @@ public class SerialFractionExperiment extends AbstractMongoDriverTest {
 	}
 
 	private static BsonDocument rawUpdateDocument(String value) {
-		return new BsonDocument("$set", new BsonDocument("state.string", new BsonString(value)));
+		return new BsonDocument("$set", new BsonDocument()
+			.append("state.string", new BsonString(value))
+			// Raw updates are applied like any other change; a transactional one needs
+			// a final event, or Pando queues it forever.
+			.append(BsonFormatter.DocumentFields.writeId.name(),
+				AbstractFormatDriver.newWriteId(AbstractFormatDriver.TOPMOST_WRITE_ID_PREFIX)));
 	}
 
 	private TestEntity manyEntryInitialState(Bosk<TestEntity> bosk) throws works.bosk.exceptions.InvalidTypeException {

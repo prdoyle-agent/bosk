@@ -115,7 +115,7 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
-	public void onHasBeenApplied(StateAndMetadata<R> stateAndMetadata) {
+	public void onHasBeenApplied() {
 		throw disconnected();
 	}
 

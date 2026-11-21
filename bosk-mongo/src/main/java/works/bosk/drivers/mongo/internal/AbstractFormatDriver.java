@@ -63,7 +63,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	/**
 	 * A write of a document other than the transaction's topmost document.
 	 */
-	static final String SUBPART_WRITE_ID_PREFIX = "part:";
+	static final String PART_WRITE_ID_PREFIX = "part:";
 
 	final RootReference<R> rootRef;
 	final BoskContext context;
@@ -144,7 +144,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	}
 
 	@Override
-	public void onHasBeenApplied(StateAndMetadata<R> stateAndMetadata) {
+	public void onHasBeenApplied() {
 		barrier.onHasBeenApplied();
 	}
 
