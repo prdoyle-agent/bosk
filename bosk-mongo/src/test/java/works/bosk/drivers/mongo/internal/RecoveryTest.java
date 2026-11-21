@@ -200,6 +200,15 @@ class RecoveryTest {
 		}
 
 		void testRecovery(Runnable disruptiveAction, Function<TestEntity, TestEntity> recoveryAction) throws IOException, InterruptedException {
+			testRecovery(disruptiveAction, recoveryAction, true);
+		}
+
+		/**
+		 * @param expectFlushFailure whether the disruption should make a flush fail.
+		 * Some disruptions are now just ordinary change events that the barrier can
+		 * observe, so the flush succeeds; recovery is checked the same way either way.
+		 */
+		void testRecovery(Runnable disruptiveAction, Function<TestEntity, TestEntity> recoveryAction, boolean expectFlushFailure) throws IOException, InterruptedException {
 			LOGGER.debug("Setup database to beforeState");
 			TestEntity beforeState = initializeDatabase("before disruption");
 
@@ -216,8 +225,10 @@ class RecoveryTest {
 			LOGGER.debug("Run disruptive action");
 			disruptiveAction.run();
 
-			LOGGER.debug("Ensure flush throws");
-			assertThrows(FlushFailureException.class, () -> bosk.driver().flush());
+			if (expectFlushFailure) {
+				LOGGER.debug("Ensure flush throws");
+				assertThrows(FlushFailureException.class, () -> bosk.driver().flush());
+			}
 			try (var _ = bosk.readSession()) {
 				assertEquals(beforeState, bosk.rootReference().value());
 			}
@@ -461,7 +472,7 @@ class RecoveryTest {
 				// info to reassemble the whole state tree. It ends up failing and reinitializing, so it passes the test.
 				collection.insertOne(originalDocument.get());
 				return b;
-			});
+			}, false);
 		}
 
 		@Test
