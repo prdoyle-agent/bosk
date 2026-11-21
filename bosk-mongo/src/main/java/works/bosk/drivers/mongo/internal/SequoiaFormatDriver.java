@@ -16,6 +16,7 @@ import org.bson.BsonDocument;
 import org.bson.BsonInt64;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonString;
+import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -68,7 +69,9 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			collection,
 			downstream,
 			flushTimeout,
-			epoch
+			epoch,
+			driverSettings.testing().flushBarrier(),
+			driverSettings.testing().verifyBarrierAgainstScan()
 		);
 		this.description = getClass().getSimpleName() + ": " + driverSettings;
 	}
@@ -192,10 +195,12 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forSequoia(epoch));
+			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		if (!DOCUMENT_FILTER.equals(event.getDocumentKey())) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {}", event.getDocumentKey());
+			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		validateEventEpoch(event);
@@ -214,7 +219,8 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 					// An INSERT or REPLACE can carry a revision this driver has already
 					// applied, for example a metadata-only rewrite or a restored document.
 					LOGGER.debug("Skipping revision {} for {}", revision, docId);
-					return;
+					markSubmitted(requireNonNull(event.getClusterTime()));
+			return;
 				}
 				MapValue<String> diagnosticAttributes = diagnosticAttributesFor(docId);
 				try (
@@ -252,7 +258,8 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 					) {
 						if (flushLock.get().alreadySeen(updateDocId, revision)) {
 							LOGGER.debug("Skipping revision {} for {}", revision, updateDocId);
-							return;
+							markSubmitted(requireNonNull(event.getClusterTime()));
+			return;
 						}
 
 						replaceUpdatedFields(updateDescription.getUpdatedFields());
@@ -272,7 +279,9 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 				throw new UnprocessableEventException("Cannot process event", event.getOperationType());
 			}
 		}
+		markSubmitted(requireNonNull(event.getClusterTime()));
 	}
+
 
 	//
 	// MongoDB helpers
