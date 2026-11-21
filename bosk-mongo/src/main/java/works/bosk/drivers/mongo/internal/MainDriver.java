@@ -189,8 +189,9 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			timescaleMS = driverSettings.timescaleMS();
 			ClientSettings clients = ClientSettings.derive(clientSettings, driverSettings);
 
-			// A flush waits for the revision to be applied. Normally that's just
-			// one event delivery, so one operation's worth of time is ample;
+			// A flush waits for the receiver to apply everything up to a position
+			// captured after the call. Normally that's just one event delivery,
+			// so one operation's worth of time is ample;
 			// a flush that failed during a disconnect and is retrying may also
 			// have to wait out a reconnect first.
 			// (The flush retries once, so it can take twice this long before
@@ -353,7 +354,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			) {
 				Identifier epoch = Manifest.newEpoch();
 				FormatDriver<R> preferredDriver = newPreferredFormatDriver(epoch);
-				StateAndMetadata<R> priorContents = new StateAndMetadata<>(entireState, Map.of());
+				StateAndMetadata<R> priorContents = new StateAndMetadata<>(entireState);
 
 				// The state document(s) and the manifest must be written atomically,
 				// so that a failure partway through initialization doesn't leave the
@@ -587,7 +588,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	static IOException classifyFlushFailure(RuntimeException e, Duration retryAfter) {
 		if (e instanceof ImmediateReconnectException) {
 			// Immediate-reconnect conditions aren't retryable-later conditions. If this
-			// escaped the receiver, it's a persistent revision/format problem.
+			// escaped the receiver, it's a persistent format problem.
 			return new FlushFailureException(e);
 		} else if (e instanceof DisconnectedException) {
 			return new RetryableFlushException(e, retryAfter);
@@ -755,16 +756,21 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				return;
 			}
 			FormatDriver<R> driver = currentFormatDriver();
-			BsonTimestamp applied = driver.appliedThrough();
-			if (applied != null && eventTime.compareTo(applied) < 0) {
-				LOGGER.debug("Ignoring {} event at {}, before the driver's applied position {}",
-					event.getOperationType(), eventTime, applied);
+			BsonTimestamp submitted = driver.submittedThrough();
+			if (submitted != null && eventTime.compareTo(submitted) < 0) {
+				LOGGER.debug("Ignoring {} event at {}, before the driver's submitted position {}",
+					event.getOperationType(), eventTime, submitted);
 				return;
 			}
-			BsonTimestamp stateApplied = driver.onEvent(event);
-			if (stateApplied != null) {
-				driver.markApplied(stateApplied);
+			BsonTimestamp stateSubmitted = driver.onEvent(event);
+			if (stateSubmitted != null) {
+				driver.markSubmitted(stateSubmitted);
 			}
+		}
+
+		@Override
+		public void onCaughtUp() throws UnprocessableEventException {
+			currentFormatDriver().onCaughtUp();
 		}
 
 		private Object getDocumentKeyValue(ChangeStreamDocument<BsonDocument> event) {

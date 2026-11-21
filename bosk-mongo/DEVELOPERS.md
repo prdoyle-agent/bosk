@@ -85,10 +85,10 @@ We can state this as a set of properties that a running `MongoDriver` is expecte
   not of constructing a new `Bosk`.
 
 One subtlety is worth calling out because it is easy to get wrong:
-`flush()` is the only driver operation that reads the per-document revision numbers,
-so some problems (for example, a missing revision field or a changed epoch)
-are naturally noticed there first.
-The same problems must also be detected asynchronously,
+a flush that cannot complete triggers a reconnect and reload,
+which is a strong form of recovery that can mask a problem
+a driver whose application never flushes must still detect on its own.
+Problems must also be detected asynchronously,
 by change stream processing or when the state is reloaded,
 so that a driver whose application never flushes still recovers.
 
@@ -249,10 +249,9 @@ Every state document carries the `state` payload plus metadata that the driver n
 | Field | Purpose |
 | --- | --- |
 | `_id` | The document's location in the conceptual state tree, so change stream events identify it |
-| `epoch` | A per-document copy of the manifest's epoch, a UUID that changes when the collection is initialized or refurbished into another format. Writes include it in their filter, so a stale write matches nothing instead of corrupting a document whose format it does not understand; a flush, whose revision reads are not atomic, compares it in each document to tell which revisions are safe to wait for |
-| `incarnation` | Distinguishes one lifetime of the document's `revision` counter |
-| `revision` | Bumped by the topmost write of a transaction: the flush unit, the dedup key, and the signal that a transaction's event tree is complete |
+| `epoch` | A per-document copy of the manifest's epoch, a UUID that changes when the collection is initialized or refurbished into another format. Writes include it in their filter, so a stale write matches nothing instead of corrupting a document whose format it does not understand |
 | `lockId` | Makes a transaction that read the document a writer of it, so a concurrent writer conflicts |
+| `writeId` | A fresh identifier written by each write that stores state: the topmost write of a transaction and every sub-part write within it. It is prefixed `top:` or `part:` by role. Its presence makes the write visible in the change stream even when the state is unchanged, and in an `UPDATE` it identifies the transaction's final event; the Pando receiver checks the prefix against the role it infers, but never orders or compares the identifiers |
 | `diagnostics` | The `BoskContext` attributes of the write, for hooks |
 
 The `lockId` field follows MongoDB's
@@ -273,7 +272,7 @@ The logical-existence check for a cross-document precondition's entry is also no
 entry absent, the update does nothing, which is always safe; if it reports it present, a concurrent deletion
 can be treated as happening after the update, so locking the ancestor chain would buy nothing.
 
-#### `onEvent` and revision tracking
+#### `onEvent` and the submitted position
 
 The third feature that distinguishes a `FormatDriver` from a `MongoDriver`
 is that `FormatDriver` is expected to respond to change stream events.
@@ -290,15 +289,23 @@ This is expected rather than exceptional;
 it happens in particular when another bosk performs a `refurbish` to a different format.
 The `ChangeReceiver` reloads the state and continues without treating it as a problem.
 
-The `FormatDriver` keeps a `FlushLock` that tracks the revision number of every state document
-that has been applied downstream.
-When `loadAllState` reads the database, it seeds the lock one revision short of each
-loaded revision; `onHasBeenApplied` then advances the lock once `MainDriver` has applied the
-loaded state to the in-memory tree.
+The `FormatDriver` keeps a `FlushBarrier` that records the cluster time of the last event
+whose changes have been submitted downstream, and a `loaded` flag.
+When `loadAllState` reads the database, it leaves the barrier unloaded;
+`onHasBeenApplied` marks it loaded once `MainDriver` has applied the loaded state to the
+in-memory tree.
 This prevents a flush that is retrying across a reconnect from reporting success while the
 in-memory state is still stale.
-Each change event advances the revisions it carries, and `flush()` waits for the revisions it
-reads from the database to appear in the lock.
+Each event whose changes are submitted advances the position, and `flush()` captures it, then probes the change
+stream for events after it and waits for the receiver to submit them.
+
+When the change stream is caught up, `ChangeReceiver` calls `onCaughtUp`.
+Pando uses this to detect a transaction that never produced a `top:` write:
+on a replica set, a committed transaction's events are all in the oplog before
+any of them is delivered, so a caught-up cursor means every final event that
+will ever arrive has arrived. The driver's own writes always end with one, so a transaction
+still queued at that point came from somewhere else; the receiver reconnects
+and reloads rather than leaving it stuck.
 
 #### Division of responsibilities
 
@@ -327,7 +334,7 @@ Here is a summary of the responsibilities of `MainDriver`, `UpdateDriver`, and `
 - Describes updates as `AtomicUpdateOperation` or `TransactionalUpdateOperation`
 - Interacts with the downstream driver, aside from `initialRoot`
 - Implements `flush`
-- Implements revisions, and ignores revisions older than the current one
+- Publishes its submitted change-stream position, ignoring events a load has already reflected
 - Ignores events on unrelated documents within the bosk collection (like the manifest)
 - Processes updates to the manifest itself
 	- Throws `FormatChangedException` if the manifest describes a different format than the one loaded
@@ -364,10 +371,9 @@ other events are handled by `MainDriver` itself:
 The cursor is open before the state is loaded, so the events it delivers include some
 that the load already reflects. Each load records the time of the snapshot it read from,
 and `onEvent` ignores events at or before that time. Replaying them would be at best
-wasted work, and at worst harmful: an event's revision belongs to the incarnation of the
-document it changed, and a pre-load event can describe an incarnation the load has
-already replaced. Applying it would record a revision that the new incarnation hasn't
-reached, so subsequent genuine updates would look already applied, and would be ignored.
+wasted work, and at worst harmful: a pre-load event describes a state the load has
+already replaced. Applying it would move the in-memory state backwards from the snapshot,
+and would advance the submitted position past events the snapshot does not include.
 
 This is why the load is a snapshot read rather than a transaction. A transaction is
 consistent too, but its operation time advances past the snapshot boundary, so it gives
@@ -408,7 +414,7 @@ then the driver will see no change events it can't handle,
 and it will simply continue running without interruption.
 
 `MainDriver` and `ChangeReceiver` have a lifetime that coincides with that of the `Bosk`.
-`FormatDriver` and `FlushLock` have a lifetime that coincides with that of the cursor.
+`FormatDriver` and `FlushBarrier` have a lifetime that coincides with that of the cursor.
 
 ### Miscellaneous development notes
 

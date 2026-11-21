@@ -13,7 +13,6 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.function.BooleanSupplier;
 import org.bson.BsonDocument;
-import org.bson.BsonInt64;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonString;
 import org.bson.BsonTimestamp;
@@ -137,12 +136,8 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			BsonDocument document = cursor.next();
 			validateEpoch(document);
 			BsonString id = document.getString("_id");
-			RevisionTuple revision = RevisionTuple.from(document);
 			fieldTracker.seed(id, document);
-			return new BsonStateAndMetadata(
-				document.getDocument(DocumentFields.state.name()),
-				Map.of(id, revision)
-			);
+			return new BsonStateAndMetadata(document.getDocument(DocumentFields.state.name()));
 		} catch (NoSuchElementException e) {
 			throw new InvalidCollectionContentsException(SEQUOIA, "State document not found: " + DOCUMENT_ID, e);
 		} catch (BsonInvalidOperationException e) {
@@ -155,12 +150,10 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 	public void writeAllState(StateAndMetadata<R> priorContents) {
 		// Sequoia has only one document
 		BsonValue initialState = formatter.object2bsonValue(priorContents.state(), rootRef.targetType());
-		RevisionTuple newRevision = RevisionTuple.nextAfter(
-			priorContents.documentRevisions().get(DOCUMENT_ID));
 
 		// Note: the manifest is written by MainDriver, so the caller must have started
 		// a transaction that makes this state document write and the manifest write atomic.
-		BsonDocument document = initialDocument(initialState, newRevision, DOCUMENT_ID);
+		BsonDocument document = initialDocument(initialState, DOCUMENT_ID);
 		fieldTracker.seed(DOCUMENT_ID, document);
 		BsonDocument update = new BsonDocument("$set", document);
 		BsonDocument filter = documentFilter(rootRef);
@@ -191,11 +184,11 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forSequoia(epoch));
-			return ignoredEventAppliedTime(event);
+			return ignoredEventSubmittedTime(event);
 		}
 		if (!DOCUMENT_FILTER.equals(event.getDocumentKey())) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {}", event.getDocumentKey());
-			return ignoredEventAppliedTime(event);
+			return ignoredEventSubmittedTime(event);
 		}
 		validateEventEpoch(event);
 		switch (event.getOperationType()) {
@@ -235,11 +228,10 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 				}
 			} break;
 			case DELETE: {
-				// The revision number and incarnation have been deleted along with
-				// the document. The re-created document's revision and the epoch
-				// together ensure that flushes still wait for the re-initialized
-				// collection.
-				LOGGER.debug("Document containing the revision has been deleted");
+				// The document is gone. If it is re-created, its events arrive
+				// after the submitted position, so flushes still wait for the
+				// re-initialized collection; the epoch detects a changed format.
+				LOGGER.debug("State document has been deleted");
 			} break;
 			default: {
 				throw new UnprocessableEventException("Cannot process event", event.getOperationType());
@@ -250,10 +242,11 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 
 	/**
 	 * An ignored event changes no state. If it belongs to a transaction, the
-	 * transaction's final event publishes the position once the state is applied;
-	 * publishing here could let a flush return before that state is applied.
+	 * transaction's final event publishes the position once the changes are
+	 * submitted; publishing here could let a flush return before those changes are
+	 * submitted.
 	 */
-	private @Nullable BsonTimestamp ignoredEventAppliedTime(ChangeStreamDocument<BsonDocument> event) {
+	private @Nullable BsonTimestamp ignoredEventSubmittedTime(ChangeStreamDocument<BsonDocument> event) {
 		return event.getTxnNumber() == null ? requireNonNull(event.getClusterTime()) : null;
 	}
 

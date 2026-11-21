@@ -48,12 +48,21 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	/**
 	 * Processes one change event.
 	 *
-	 * @return the cluster time through which the local state has been applied as a
-	 * result of this event, or null if the event only advanced the receiver's
-	 * position (for example an intermediate event of a transaction, whose state
-	 * is applied when its final event arrives)
+	 * @return the cluster time through which the receiver has submitted this
+	 * event's changes downstream, or null if the event only advanced the
+	 * receiver's position (for example an intermediate event of a transaction,
+	 * whose changes are submitted when its final event arrives). An event that
+	 * needs nothing submitted is trivially submitted through.
 	 */
 	@Nullable BsonTimestamp onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, FormatChangedException;
+
+	/**
+	 * Called when the change stream has no more events available. On a replica
+	 * set, every event of every committed transaction has been delivered by
+	 * then. A format driver that assembles transactions from multiple events
+	 * can use this to detect a transaction that never produced its final event.
+	 */
+	default void onCaughtUp() throws UnprocessableEventException { }
 
 	/**
 	 * Records the position of the snapshot this driver loaded. The barrier
@@ -62,16 +71,16 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	void installBarrier(BsonTimestamp loadTime);
 
 	/**
-	 * Records that the receiver has applied every event at or before the given
+	 * Records that the receiver has submitted every event at or before the given
 	 * cluster time.
 	 */
-	void markApplied(BsonTimestamp appliedThrough);
+	void markSubmitted(BsonTimestamp submittedThrough);
 
 	/**
-	 * @return the cluster time through which the receiver has applied events, or
+	 * @return the cluster time through which the receiver has submitted events, or
 	 * null if this driver has not loaded yet
 	 */
-	@Nullable BsonTimestamp appliedThrough();
+	@Nullable BsonTimestamp submittedThrough();
 
 	/**
 	 * Describes how to replace the object referenced by {@code target}.
@@ -140,7 +149,7 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * <em>Maintenance note:</em> This method's contract is pretty weird,
 	 * especially with its side effect. It's a struggle to make a clean separation
 	 * between the format driver and the main driver, and this particular compromise
-	 * was a consequence of encapsulating the revision tracking logic inside the format driver.
+	 * was a consequence of encapsulating the submitted-position tracking logic inside the format driver.
 	 * Hopefully some day we can arrive at a cleaner interface.
 	 * In the meantime, we've tried to hint at the significance by
 	 * calling this operation "load" instead of just "read".
@@ -161,10 +170,7 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * by using upsert or replace operations, for example.
 	 * <p>
 	 * The manifest is written by {@link MainDriver}, not here.
-	 * @param priorContents the desired state, with metadata representing a (possibly hypothetical)
-	 * "prior" state of the database; in particular, the revision numbers should be advanced
-	 * so that a {@link #flush} after a {@link MongoDriver#refurbish} succeeds in waiting
-	 * for the new state.
+	 * @param priorContents the desired state; the format driver writes it as given
 	 */
 	void writeAllState(StateAndMetadata<R> priorContents);
 

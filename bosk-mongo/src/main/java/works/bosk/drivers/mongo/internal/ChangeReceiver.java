@@ -355,7 +355,7 @@ class ChangeReceiver implements Closeable {
 			while (!isClosed) {
 				ChangeStreamDocument<BsonDocument> event;
 				try {
-					event = cursor.next();
+					event = cursor.tryNext();
 				} catch (NoSuchElementException e) {
 					LOGGER.debug("Cursor is finished");
 					break;
@@ -365,7 +365,12 @@ class ChangeReceiver implements Closeable {
 					Thread.interrupted();
 					break;
 				}
-				if (!isClosed) {
+				if (isClosed) {
+					continue;
+				}
+				if (event == null) {
+					listener.onCaughtUp();
+				} else {
 					processEvent(event);
 				}
 			}
