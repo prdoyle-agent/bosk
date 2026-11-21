@@ -99,6 +99,20 @@ public class MongoDriverSettings {
 		 * so that events have a chance to arrive first.
 		 */
 		@Default long eventDelayMS = 0;
+
+		/**
+		 * Use the change-stream barrier instead of reading every document's
+		 * revision during {@link works.bosk.BoskDriver#flush()}.
+		 * Experimental, phase 1 of issue #567.
+		 */
+		@Default boolean flushBarrier = false;
+
+		/**
+		 * Also run the revision scan and verify that the barrier did not return
+		 * before the scan's targets were applied. Test-only; the assertion failure
+		 * indicates a bug in the barrier.
+		 */
+		@Default boolean differentialFlush = false;
 	}
 
 	public sealed interface DatabaseFormat
