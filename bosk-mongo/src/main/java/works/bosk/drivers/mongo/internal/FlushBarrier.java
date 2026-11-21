@@ -106,6 +106,14 @@ class FlushBarrier {
 	}
 
 	/**
+	 * @return the cluster time through which the receiver has submitted events, or null
+	 * if the loaded state has not been applied yet
+	 */
+	synchronized @Nullable BsonTimestamp submittedThrough() {
+		return submittedThrough;
+	}
+
+	/**
 	 * Waits until the loaded snapshot has been applied, then returns the
 	 * cluster time through which the receiver has submitted events.
 	 */

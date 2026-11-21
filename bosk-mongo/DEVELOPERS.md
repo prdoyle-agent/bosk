@@ -249,7 +249,7 @@ Every state document carries the `state` payload plus metadata that the driver n
 | Field | Purpose |
 | --- | --- |
 | `_id` | The document's location in the conceptual state tree, so change stream events identify it |
-| `epoch` | A per-document copy of the manifest's epoch, a UUID that changes when the collection is initialized or refurbished into another format. Writes include it in their filter, so a stale write matches nothing instead of corrupting a document whose format it does not understand; a flush, whose revision reads are not atomic, compares it in each document to tell which revisions are safe to wait for |
+| `epoch` | A per-document copy of the manifest's epoch, a UUID that changes when the collection is initialized or refurbished into another format. Writes include it in their filter, so a stale write matches nothing instead of corrupting a document whose format it does not understand. An INSERT or REPLACE carrying a different epoch makes the receiver reload; an update that modifies it is rejected |
 | `incarnation` | Distinguishes one lifetime of the document's `revision` counter |
 | `revision` | Bumped by the topmost write of a transaction: the flush unit, the dedup key, and the signal that a transaction's event tree is complete |
 | `lockId` | Makes a transaction that read the document a writer of it, so a concurrent writer conflicts |

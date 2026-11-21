@@ -6,6 +6,7 @@ import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import java.io.IOException;
 import org.bson.BsonDocument;
 import org.bson.BsonTimestamp;
+import org.jspecify.annotations.Nullable;
 import works.bosk.BoskContext;
 import works.bosk.Identifier;
 import works.bosk.Reference;
@@ -25,7 +26,7 @@ import works.bosk.drivers.mongo.status.MongoStatus;
  * </li><li>
  *     Describing updates as {@link UpdateOperation} objects
  * </li><li>
- *     Implementing {@link #flush()} (consider using {@link FlushLock})
+ *     Implementing {@link #flush()}
  * </li><li>
  *     Propagating {@link BoskContext context} downstream.
  * </li></ol>
@@ -56,6 +57,12 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * remains unloaded until {@link #onHasBeenApplied} is called.
 	 */
 	void installBarrier(BsonTimestamp loadTime);
+
+	/**
+	 * @return the cluster time through which the receiver has submitted events, or
+	 * null if this driver has not loaded yet
+	 */
+	@Nullable BsonTimestamp submittedThrough();
 
 	/**
 	 * Describes how to replace the object referenced by {@code target}.
