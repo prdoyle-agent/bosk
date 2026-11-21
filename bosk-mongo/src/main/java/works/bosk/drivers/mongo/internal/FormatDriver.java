@@ -6,6 +6,7 @@ import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import java.io.IOException;
 import org.bson.BsonDocument;
 import org.bson.BsonTimestamp;
+import org.jspecify.annotations.Nullable;
 import works.bosk.BoskContext;
 import works.bosk.Identifier;
 import works.bosk.Reference;
@@ -25,7 +26,7 @@ import works.bosk.drivers.mongo.status.MongoStatus;
  * </li><li>
  *     Describing updates as {@link UpdateOperation} objects
  * </li><li>
- *     Implementing {@link #flush()} (consider using {@link FlushLock})
+ *     Implementing {@link #flush()}
  * </li><li>
  *     Propagating {@link BoskContext context} downstream.
  * </li></ol>
@@ -59,6 +60,12 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * thread guarantees that no event is marked before it.
 	 */
 	void markSubmitted(BsonTimestamp position);
+
+	/**
+	 * @return the cluster time through which the receiver has submitted events, or
+	 * null if no position has been recorded yet
+	 */
+	@Nullable BsonTimestamp submittedThrough();
 
 	/**
 	 * Describes how to replace the object referenced by {@code target}.
@@ -172,12 +179,6 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * replacement driver a different value
 	 */
 	Identifier epoch();
-
-	/**
-	 * Indicates that the given state has been {@link #flush() flushed} to the downstream driver already,
-	 * or are otherwise known to have been applied to the bosk state.
-	 */
-	void onHasBeenApplied(StateAndMetadata<R> stateAndMetadata);
 
 	/**
 	 * Waits until all prior updates have been applied to the downstream driver.
