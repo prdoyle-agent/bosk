@@ -34,6 +34,13 @@ class Demultiplexer {
 		return transactionsInProgress.remove(TransactionID.from(finalEvent));
 	}
 
+	/**
+	 * @return true if any transaction has state changes queued
+	 */
+	public boolean hasQueuedEvents() {
+		return transactionsInProgress.values().stream().anyMatch(events -> !events.isEmpty());
+	}
+
 	private record TransactionID(BsonDocument lsid, BsonInt64 txnNumber) {
 		private TransactionID {
 			requireNonNull(lsid);

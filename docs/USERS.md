@@ -514,6 +514,9 @@ and then makes a request to the second server to call `flush()` and then read fr
 In this scenario, the second request is guaranteed to reflect the update applied by the first request,
 even though they are executed by different servers.
 
+The guarantee covers updates submitted through a Bosk driver.
+Writes made directly to the database by other clients are outside the contract.
+
 Calling `flush()` inside a read session will still apply the updates,
 but those changes will not be reflected by any reads performed in the same session,
 since the session continues using the state snapshot acquired when it began.
@@ -917,6 +920,24 @@ RUN echo "rs.initiate()" > /docker-entrypoint-initdb.d/rs-initiate.js
 CMD [ "mongod", "--replSet", "rsLonesome", "--port", "27017", "--bind_ip_all" ]
 ```
 
+##### Sharding
+
+We do not offer first-class support for a sharded Bosk state collection,
+because it disrupts the ordering guarantee MongoDB provides for an unsharded collection:
+updates to different shards may be observed in a different order than they were submitted,
+and `flush()` is no longer a reliable barrier,
+since it may return before previously submitted updates have been applied.
+
+If you do need the write throughput and can live without those guarantees, sharding can still work.
+The final state is correct,
+but independent updates may be applied in the order the change stream chose rather than the order you submitted.
+Operations that become cross-shard transactions are slower and more conflict-prone, but they still work.
+
+`flush()` provides its usual guarantees only when the state collection is unsharded;
+on a sharded collection it is best-effort.
+
+In short: shard the state collection only if you need the write throughput and don't need `flush()` to work reliably.
+
 ##### Robustness and Serviceability
 
 An important design principle of `MongoDriver` is that it should be able to recover from temporary outages without requiring an application reboot.
@@ -974,8 +995,7 @@ The document has these fields:
 - `_id`: always `boskDocument`
 - `state`: the entire bosk state tree
 - `epoch`: copied from the manifest when the document is written; a refurbish that changes the format rewrites it
-- `incarnation`: a UUID that changes when the document is re-created (see [Version fields](#version-fields))
-- `revision`: incremented by every update that writes the document (see [Version fields](#version-fields))
+- `writeId`: a fresh marker written by the update that stores the document; see [Metadata fields](#metadata-fields)
 - `diagnostics`: diagnostic attributes from the most recent update
 
 Sequoia's `_id` is deliberately different from Pando's document IDs,
@@ -990,17 +1010,20 @@ The code will have the details, but some high-level points about the BSON format
 For Pando, the situation is similar, except that instead of having a single document with an `_id` of `boskDocument`,
 there are multiple documents with `_id` values that start with `|` (vertical bar)
 and that describe where the document fits within the overall BSON structure.
-Every one of those documents carries the collection's `epoch` and its own `incarnation` and `revision`.
-Only the topmost document changed by an update has its `revision` incremented:
-that is, the shallowest document whose `state` changes.
+Every one of those documents carries the collection's `epoch`.
+Every write that stores state gives the written document a fresh `writeId`,
+including each sub-part document, even when its state is unchanged:
+an identical replacement produces no change event,
+and the receiver needs the full document of every sub-part to assemble the replaced state.
+The topmost document changed by an update — the shallowest document whose `state` changes —
+is the one whose `writeId` marks the transaction's topmost write.
 Updates to different parts of the tree therefore write different documents and do not conflict
 on a shared document.
 
 `MongoDriver` is designed to tolerate some amount of manual intervention in the database by an operator.
 If something has gone wrong and you need to do an emergency repair,
-`MongoDriver` will try to accommodate your changes, especially if you increment the `revision`
-number of the topmost document you changed.
-See `MongoDriverRecoveryTest` for some of the scenarios we've envisaged and tested.
+`MongoDriver` will try to accommodate your changes.
+See `RecoveryTest` for some of the scenarios we've envisaged and tested.
 Deleting the root state document is a particular kind of intervention:
 outside a refurbish, the driver never deletes it,
 so the deletion signals that the state is being replaced.
@@ -1013,41 +1036,32 @@ For example, a state document whose `epoch` disagrees with the manifest's makes 
 because the document was written in a different epoch than the manifest declares.
 `MongoDriver` reports the problem rather than loading the collection.
 
-##### Version fields
+##### Metadata fields
 
-State documents carry three values that are easy to confuse.
-One belongs to the whole collection:
-the `epoch` is minted when the collection is initialized
-or refurbished into another format,
-and preserved by a refurbish that keeps the format.
-The other two belong to a single document:
-the `incarnation` is set when the document is created,
-and the `revision` is incremented every time the document changes.
+Pando's state documents carry three markers that are easy to confuse; Sequoia's carry only `epoch`:
 
-All three are used for flushes, which wait for a change to reach the in-memory state:
-`epoch` tells the flush which collection instance it is waiting in,
-`incarnation` which lifetime of the document, and `revision` which change to it.
-
-- `epoch`: used for flushes and for updates.
-  Detects when the collection has been re-created or refurbished to a different format,
-  either of which makes the revision numbers a flush previously read unreliable.
-  If a flush detects that the epoch has changed,
-  that triggers a disconnect and reconnect, so the driver reloads from the new collection.
+- `epoch`: belongs to the whole collection.
+  It is minted when the collection is initialized or refurbished into another format,
+  and preserved by a refurbish that keeps the format.
+  It detects when the collection has been re-created or refurbished.
   For updates, if an update didn't match any documents and the manifest's epoch has changed,
   the driver disconnects and retries the update against the new format.
-- `incarnation`: used for flushes, alongside the revision.
-  Detects when a document has been deleted and re-created,
-  which gives it a new incarnation and resets its revision to 1,
-  making the old revision numbers incomparable with the new ones.
-  A flush treats a different incarnation as already satisfied,
-  because the target belongs to a superseded lifetime,
-  and otherwise waits for the revision to catch up within the same lifetime.
-- `revision`: used for flushes, and to recognise change events the driver has already applied.
-  Each update increments the revision of the topmost document it writes,
-  so a document's revision counts the updates that wrote it.
-  A flush waits for each document's revision to reach the value it read,
-  ancestors before descendants,
-  so updates to unrelated graft points do not hold each other up.
+- `lockId`: a write-intent token.
+  A transaction that reads a document to decide whether to write elsewhere sets a fresh ObjectId,
+  so a concurrent writer either waits for the transaction or forces it to retry.
+  Its value is never interpreted, and change events that change only this field are ignored.
+- `writeId`: a fresh identifier written whenever a state document is stored,
+  including each sub-part document, so the write is visible in the change stream
+  even when the stored state is unchanged.
+  Its value is `top:`, `part:`, or `pre:` followed by an ObjectId. Pando's
+  receiver treats an event carrying `top:` as the transaction's topmost write;
+  it never orders or compares the identifiers.
+  It must be fresh every time because MongoDB reports only fields whose value changed,
+  and a write that changes nothing produces no change event.
+
+A flush does not read these fields.
+It captures the receiver's submitted cluster time and probes the change stream
+for anything after that cluster time.
 
 ##### Format evolution
 
