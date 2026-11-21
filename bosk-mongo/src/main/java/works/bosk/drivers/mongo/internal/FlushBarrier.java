@@ -109,19 +109,6 @@ class FlushBarrier {
 	}
 
 	/**
-	 * @return true if {@link #install} has been called, meaning this driver was
-	 * published with a known load position
-	 */
-	boolean isInstalled() {
-		lock.lock();
-		try {
-			return loadTime != null;
-		} finally {
-			lock.unlock();
-		}
-	}
-
-	/**
 	 * @return the position through which the receiver has submitted events, or null
 	 * if the loaded state has not been applied yet
 	 */
