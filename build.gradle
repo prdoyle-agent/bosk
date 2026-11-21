@@ -120,6 +120,7 @@ configure(subprojects.findAll {
 		// Hard stop for a run that deadlocks. JUnit's own timeout is measured on
 		// the test thread, so it cannot interrupt a blocked test; separate-thread
 		// mode could, but it breaks tests that rely on thread-local probes.
+		// The slowest module suite takes a few minutes, so this leaves a wide margin.
 		timeout = java.time.Duration.ofMinutes(20)
 	}
 
