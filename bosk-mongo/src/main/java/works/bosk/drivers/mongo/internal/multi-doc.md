@@ -99,7 +99,7 @@ the full document.
 #### Markers
 
 Every state document carries the collection's `epoch`, and every write that
-stores state gives it a fresh `writeId` (an ObjectId).
+stores state gives it a fresh `writeId` (`top:` or `part:` plus an ObjectId).
 That includes each sub-part write, even when its state is unchanged: an
 identical replacement produces no change event, and the receiver needs the full
 document of every sub-part to assemble the replaced state.
@@ -107,8 +107,9 @@ The **topmost** document changed by an update — the shallowest document whose
 `state` field changes — also gets the current diagnostics.
 The receiver recognizes the final event of a transaction by the presence of
 `writeId` in an `UPDATE` event, or structurally for a root `INSERT`, `REPLACE`
-or `DELETE`, which is why its value never matters but it must be different each
-time: MongoDB reports only fields whose value changed.
+or `DELETE`. It checks the role prefix against that inference, but the
+identifier itself must merely be different each time: MongoDB reports only
+fields whose value changed.
 
 A transaction that reads a document to decide whether to write elsewhere sets
 that document's `lockId` to a fresh ObjectId, making the transaction a writer of

@@ -28,7 +28,6 @@ import org.bson.BsonString;
 import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.bson.conversions.Bson;
-import org.bson.types.ObjectId;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -491,6 +490,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			return processTree(singletonList(event));
 		} else {
 			demultiplexer.add(event);
+			validateWriteRole(event);
 			if (isFinalEventOfTree(event)) {
 				LOGGER.debug("Processing final event {} on {}", event.getOperationType(), event.getDocumentKey());
 				return processTree(demultiplexer.pop(event));
@@ -502,26 +502,74 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	}
 
 	/**
-	 * The final event of a transaction is the topmost document's write.
-	 * <p>
-	 * For an {@code UPDATE}, that means the update includes the {@code writeId}
-	 * field. Only the topmost write updates a document: preparatory writes such
-	 * as pre-deletion change nothing else, and sub-part writes are {@code REPLACE}s.
-	 * The topmost document always already exists, so a normal transaction's final
-	 * event is an {@code UPDATE}.
-	 * <p>
-	 * The exception is root initialization (and refurbish), which may insert the
-	 * root document. A sub-part write is an {@code INSERT} or {@code REPLACE} even
-	 * though it sets {@code writeId}, so it must not be mistaken for the final
-	 * event. That is why an {@code INSERT} or {@code REPLACE} is final only for
-	 * the root.
+	 * Catches writer mistakes that would otherwise leave a transaction without a
+	 * final event, or make a non-topmost write look final. These throw so the
+	 * receiver reconnects and reloads instead of waiting forever.
+	 */
+	private void validateWriteRole(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException {
+		BsonString writeId = writeIdOf(event);
+		String role = writeId == null ? null : writeId.getValue();
+		switch (event.getOperationType()) {
+			case UPDATE -> {
+				if (role != null && role.startsWith(SUBPART_WRITE_ID_PREFIX)) {
+					throw new UnprocessableEventException(
+						"A sub-part write must be a REPLACE, not an UPDATE (" + role + ")",
+						event.getOperationType());
+				}
+				checkKnownWriteRole(role, event);
+			}
+			case INSERT, REPLACE -> {
+				if (isRootDocumentEvent(event)) {
+					if (role == null) {
+						throw new UnprocessableEventException(
+							"Root " + event.getOperationType().getValue() + " without a writeId",
+							event.getOperationType());
+					}
+					if (!role.startsWith(TOPMOST_WRITE_ID_PREFIX)) {
+						throw new UnprocessableEventException(
+							"Root " + event.getOperationType().getValue() + " must carry a topmost writeId (" + role + ")",
+							event.getOperationType());
+					}
+				}
+				checkKnownWriteRole(role, event);
+			}
+			default -> { }
+		}
+	}
+
+	private static void checkKnownWriteRole(@Nullable String role, ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException {
+		if (role != null
+			&& !role.startsWith(TOPMOST_WRITE_ID_PREFIX)
+			&& !role.startsWith(SUBPART_WRITE_ID_PREFIX)) {
+			throw new UnprocessableEventException("Unrecognized writeId " + role, event.getOperationType());
+		}
+	}
+
+	private static @Nullable BsonString writeIdOf(ChangeStreamDocument<BsonDocument> event) {
+		BsonValue value = switch (event.getOperationType()) {
+			case UPDATE -> {
+				UpdateDescription description = event.getUpdateDescription();
+				yield description == null || description.getUpdatedFields() == null
+					? null
+					: description.getUpdatedFields().get(DocumentFields.writeId.name());
+			}
+			case INSERT, REPLACE -> {
+				BsonDocument fullDocument = event.getFullDocument();
+				yield fullDocument == null ? null : fullDocument.get(DocumentFields.writeId.name());
+			}
+			default -> null;
+		};
+		return value instanceof BsonString s ? s : null;
+	}
+
+	/**
+	 * The final event of a transaction is the one whose {@code writeId} carries
+	 * the {@code top:} role. The writer decides; the receiver only finds the
+	 * marker on the event.
 	 */
 	private boolean isFinalEventOfTree(ChangeStreamDocument<BsonDocument> event) {
-		return switch (event.getOperationType()) {
-			case UPDATE -> updateEventHasField(event, DocumentFields.writeId);
-			case INSERT, REPLACE, DELETE -> isRootDocumentEvent(event);
-			default -> false;
-		};
+		BsonString writeId = writeIdOf(event);
+		return writeId != null && writeId.getValue().startsWith(TOPMOST_WRITE_ID_PREFIX);
 	}
 
 	private static boolean isRootDocumentEvent(ChangeStreamDocument<BsonDocument> event) {
@@ -563,8 +611,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		if (treeEvents.isEmpty()) {
 			return null;
 		}
-		// All events of a transaction share a cluster time, but the tree is the
-		// unit of application, so publish the latest time among its events.
+		// A transaction's events may span several oplog entries, so they need not
+		// share a cluster time. The tree is the unit of application, so publish
+		// the latest time among its events.
 		BsonTimestamp applied = treeEvents.stream()
 			.map(ChangeStreamDocument::getClusterTime)
 			.filter(Objects::nonNull)
@@ -695,46 +744,6 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		} catch (InvalidTypeException e) {
 			throw new UnprocessableEventException("Invalid path from document ID: \"" + documentId + "\"", e, event.getOperationType());
 		}
-	}
-
-	private static boolean updateEventHasField(ChangeStreamDocument<BsonDocument> event, DocumentFields field) {
-		if (event == null) {
-			return false;
-		}
-
-		BsonDocument updatedFields;
-		switch (event.getOperationType()) {
-			case UPDATE -> {
-				UpdateDescription updateDescription = event.getUpdateDescription();
-				if (updateDescription == null) {
-					return false;
-				}
-				updatedFields = updateDescription.getUpdatedFields();
-
-				// This catches the case of somebody deleting the field manually
-				List<String> removedFields = updateDescription.getRemovedFields();
-				if (removedFields != null) {
-					if (removedFields.stream().anyMatch(k -> k.startsWith(field.name()))) {
-						return true;
-					}
-				}
-			}
-			case INSERT -> {
-				// A change that was submitted as an "update" but was actually an upsert
-				// will transmute into an insert if the document didn't exist, so we need
-				// to handle those too.
-				updatedFields = event.getFullDocument();
-			}
-			default -> {
-				return false;
-			}
-		}
-
-		if (updatedFields == null) {
-			return false;
-		}
-
-		return updatedFields.keySet().stream().anyMatch(k -> k.startsWith(field.name()));
 	}
 
 	//
@@ -914,7 +923,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			.append(DocumentFields.epoch.name(), new BsonString(epoch.toString()))
 			// Written with a replace, so not the final event, but it needs a fresh
 			// writeId so an identical replacement of an orphan document is visible.
-			.append(DocumentFields.writeId.name(), new BsonObjectId(new ObjectId()))
+			.append(DocumentFields.writeId.name(), newWriteId(SUBPART_WRITE_ID_PREFIX))
 			.append(DocumentFields.diagnostics.name(), formatter.encodeDiagnostics(context.getAttributes()));
 		// The state goes last because it's the big field, and its size can change.
 		document.append(DocumentFields.state.name(), value);
@@ -1209,7 +1218,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			// state is unchanged. The receiver needs the full document of every
 			// part to assemble the replaced state; an identical replacement
 			// would otherwise not appear in the change stream at all.
-			part.put(DocumentFields.writeId.name(), new BsonObjectId(new ObjectId()));
+			part.put(DocumentFields.writeId.name(), newWriteId(SUBPART_WRITE_ID_PREFIX));
 			// We _must_ get the precise full document for sub-parts in the event
 			// stream, or we can't form the whole. Both an INSERT (when the part is
 			// absent) and a REPLACE (when it already exists) carry it, so one

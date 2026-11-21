@@ -346,8 +346,11 @@ public class BsonFormatter {
 		/**
 		 * A fresh identifier written by each write that stores state: the topmost
 		 * document of an update, and every sub-part document written with it.
-		 * Its value is never read, ordered, or compared; only its presence in the
-		 * event matters.
+		 * Its presence in an event identifies the write. Its value is a role
+		 * prefix ({@code top:} or {@code part:}) followed by a fresh ObjectId.
+		 * The receiver uses the prefix only to check that its inference about the
+		 * event's role matches what the writer intended; identifiers are never
+		 * ordered or compared.
 		 * <p>
 		 * It must be a fresh value every time: MongoDB reports only fields whose
 		 * value changed, and a write that changes nothing produces no change event.
@@ -359,7 +362,7 @@ public class BsonFormatter {
 		 * The receiver recognizes the final event of a transaction as an
 		 * {@code UPDATE} carrying this field, or a root {@code INSERT},
 		 * {@code REPLACE} or {@code DELETE}. Sub-part writes are {@code REPLACE}s,
-		 * so they carry the field without being mistaken for the final event.
+		 * so their {@code part:} marker is not mistaken for the final event.
 		 * Lock-only writes must not set it.
 		 */
 		writeId,

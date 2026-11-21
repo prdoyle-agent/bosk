@@ -1022,11 +1022,13 @@ State documents carry three markers that are easy to confuse:
   A transaction that reads a document to decide whether to write elsewhere sets a fresh ObjectId,
   so a concurrent writer either waits for the transaction or forces it to retry.
   Its value is never interpreted, and change events that change only this field are ignored.
-- `writeId`: a fresh ObjectId written whenever a state document is stored,
+- `writeId`: a fresh identifier written whenever a state document is stored,
   including each sub-part document, so the write is visible in the change stream
   even when the stored state is unchanged.
+  Its value is `top:` or `part:` followed by an ObjectId, saying which role the
+  writer intended the event to play; Pando's receiver checks that prefix against
+  the role it infers, but never orders or compares the identifiers.
   On the topmost document of an update it also marks the transaction's final change event.
-  It is not a version: its value is never read or compared.
   It must be fresh every time because MongoDB reports only fields whose value changed,
   and a write that changes nothing produces no change event.
 

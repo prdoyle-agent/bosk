@@ -14,7 +14,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.bson.BsonDocument;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonNull;
-import org.bson.BsonObjectId;
 import org.bson.BsonString;
 import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
@@ -55,6 +54,16 @@ import static works.bosk.drivers.mongo.internal.DocumentFieldTracker.TrackedFiel
 import static works.bosk.drivers.mongo.internal.MainDriver.MANIFEST_ID;
 
 abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implements FormatDriver<R> {
+	/**
+	 * The topmost write of a transaction.
+	 */
+	static final String TOPMOST_WRITE_ID_PREFIX = "top:";
+
+	/**
+	 * A write of a document other than the transaction's topmost document.
+	 */
+	static final String SUBPART_WRITE_ID_PREFIX = "part:";
+
 	final RootReference<R> rootRef;
 	final BoskContext context;
 	final Formatter formatter;
@@ -169,17 +178,28 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 
 	/**
 	 * The change to the topmost document of a transaction: it writes a fresh
-	 * {@link DocumentFields#writeId writeId} and records the current diagnostic
-	 * attributes. Other writes in the same transaction must not call this.
+	 * {@link DocumentFields#writeId writeId} with the {@code top:} role and
+	 * records the current diagnostic attributes. Other writes in the same
+	 * transaction must not use the {@code top:} role.
 	 */
 	protected BsonDocument topmostWrite() {
 		return new BsonDocument("$set", new BsonDocument()
-			.append(DocumentFields.writeId.name(), new BsonObjectId(new ObjectId()))
+			.append(DocumentFields.writeId.name(), newWriteId(TOPMOST_WRITE_ID_PREFIX))
 			.append(
 				DocumentFields.diagnostics.name(),
 				formatter.encodeDiagnostics(context.getAttributes())
 			)
 		);
+	}
+
+	/**
+	 * A fresh marker whose prefix says which role the writer intended the
+	 * document's change event to play in its transaction. The receiver only
+	 * checks the prefix against the role it infers; the identifier itself is
+	 * never ordered or compared.
+	 */
+	protected static BsonString newWriteId(String rolePrefix) {
+		return new BsonString(rolePrefix + new ObjectId().toHexString());
 	}
 
 	/**
@@ -555,7 +575,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		// This is the topmost write of the initialization, so it carries a fresh
 		// writeId. The write may be an INSERT (a new collection) or an UPDATE
 		// (leftover documents); the marker makes an UPDATE recognizable as final.
-		fieldValues.put(DocumentFields.writeId.name(), new BsonObjectId(new ObjectId()));
+		fieldValues.put(DocumentFields.writeId.name(), newWriteId(TOPMOST_WRITE_ID_PREFIX));
 		fieldValues.put(DocumentFields.diagnostics.name(), formatter.encodeDiagnostics(context.getAttributes()));
 		// The state goes last because it's the big field, and its size can change.
 		fieldValues.put(DocumentFields.state.name(), initialState);
