@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.bson.BsonDocument;
@@ -27,6 +28,7 @@ import org.bson.BsonInvalidOperationException;
 import org.bson.BsonNull;
 import org.bson.BsonObjectId;
 import org.bson.BsonString;
+import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.bson.conversions.Bson;
 import org.jspecify.annotations.NonNull;
@@ -109,7 +111,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			collection,
 			downstream,
 			flushTimeout,
-			epoch
+			epoch,
+			driverSettings.testing().flushBarrier(),
+			driverSettings.testing().verifyBarrierAgainstScan()
 		);
 		this.description = getClass().getSimpleName() + ": " + driverSettings;
 		this.settings = driverSettings;
@@ -474,6 +478,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
 		if (isLockOnlyUpdate(event)) {
 			LOGGER.trace("Ignoring lock-only update on {}", event.getDocumentKey());
+			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		fieldTracker.processEvent(event);
@@ -485,10 +490,12 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forPando(format, epoch));
+			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		if (!(bsonDocumentID instanceof BsonString s) || !(s.getValue().contains("|"))) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {} type {}", event.getDocumentKey(), bsonDocumentID.getClass());
+			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		if (event.getOperationType() == DELETE && ROOT_DOCUMENT_ID.equals(bsonDocumentID)) {
@@ -499,6 +506,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		// This is an event we care about
 		routeEvent(event);
 	}
+
 
 	private void routeEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException {
 		if (event.getTxnNumber() == null) {
@@ -574,6 +582,13 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		if (treeEvents.isEmpty()) {
 			return;
 		}
+		// All events of a transaction share a cluster time, but the tree is the
+		// unit of application, so mark the latest time among its events.
+		BsonTimestamp applied = treeEvents.stream()
+			.map(ChangeStreamDocument::getClusterTime)
+			.filter(Objects::nonNull)
+			.max(BsonTimestamp::compareTo)
+			.orElse(null);
 		// In the per-document revision design, the final event is always the
 		// topmost event: the write that changed the shallowest document's state
 		// also bumped its revision. (Initialization is the same: the root write
@@ -595,6 +610,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 					RevisionTuple revision = RevisionTuple.from(fullDocument);
 					if (flushLock.get().alreadySeen(docId, revision)) {
 						LOGGER.debug("Skipping revision {} for {}", revision, docId);
+						if (applied != null) {
+							markSubmitted(applied);
+						}
 						return;
 					}
 
@@ -608,6 +626,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 					RevisionTuple revision = revisionFromUpdateEvent(docId, topmostEvent);
 					if (flushLock.get().alreadySeen(docId, revision)) {
 						LOGGER.debug("Skipping revision {} for {}", revision, docId);
+						if (applied != null) {
+							markSubmitted(applied);
+						}
 						return;
 					}
 
@@ -625,6 +646,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 					throw new UnprocessableEventException("Cannot process event", topmostEvent.getOperationType());
 				}
 			}
+		}
+		if (applied != null) {
+			markSubmitted(applied);
 		}
 	}
 
