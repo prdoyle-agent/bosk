@@ -26,7 +26,7 @@ import works.bosk.drivers.mongo.status.MongoStatus;
  * </li><li>
  *     Describing updates as {@link UpdateOperation} objects
  * </li><li>
- *     Implementing {@link #flush()} (consider using {@link FlushLock})
+ *     Implementing {@link #flush()}
  * </li><li>
  *     Propagating {@link BoskContext context} downstream.
  * </li></ol>
@@ -66,6 +66,12 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * cluster time.
 	 */
 	void markApplied(BsonTimestamp appliedThrough);
+
+	/**
+	 * @return the cluster time through which the receiver has applied events, or
+	 * null if this driver has not loaded yet
+	 */
+	@Nullable BsonTimestamp appliedThrough();
 
 	/**
 	 * Describes how to replace the object referenced by {@code target}.

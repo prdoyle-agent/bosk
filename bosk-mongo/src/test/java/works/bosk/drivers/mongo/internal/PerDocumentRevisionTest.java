@@ -328,53 +328,6 @@ public class PerDocumentRevisionTest extends AbstractMongoDriverTest {
 	}
 
 	@Test
-	void flushReadsDocumentsBottomUp() throws Exception {
-		List<String> readOrder = new CopyOnWriteArrayList<>();
-		MainDriver.setProbes(TestProbes.noop().withFindInterceptor((filter, options, cursor) -> {
-			if (isFlushRevisionRead(options)) {
-				return new DocCursor() {
-					@Override
-					public boolean hasNext() {
-						return cursor.hasNext();
-					}
-
-					@Override
-					public BsonDocument next() {
-						BsonDocument document = cursor.next();
-						readOrder.add(document.getString("_id").getValue());
-						return document;
-					}
-
-					@Override
-					public void close() {
-						cursor.close();
-					}
-				};
-			} else {
-				return cursor;
-			}
-		}));
-		Bosk<TestEntity> bosk = newBosk();
-		bosk.driver().flush();
-		readOrder.clear();
-
-		bosk.driver().flush();
-
-		assertEquals(List.of("|catalog|124", "|catalog|123", "|"), readOrder,
-			"The flush read must go bottom-up, with the root last");
-	}
-
-	private static boolean isFlushRevisionRead(ReadOptions options) {
-		Bson projection = options.projection();
-		if (projection == null) {
-			return false;
-		}
-		BsonDocument projectionDocument = projection.toBsonDocument(
-			BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry());
-		return projectionDocument.containsKey(DocumentFields.incarnation.name());
-	}
-
-	@Test
 	void everyStateDocument_hasRevisionAndIncarnation_butNoSentinel() throws Exception {
 		newBosk().driver().flush();
 

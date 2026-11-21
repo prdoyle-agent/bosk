@@ -30,8 +30,8 @@ class MainDriverFlushClassificationTest {
 	}
 
 	@Test
-	void revisionDisruption_staysFlushFailure() {
-		RevisionFieldDisruptedException e = new RevisionFieldDisruptedException("Disrupted");
+	void epochMismatch_staysFlushFailure() {
+		EpochMismatchException e = new EpochMismatchException("Disrupted");
 		assertSame(e, MainDriver.classifyFlushFailure(e, RETRY_AFTER));
 	}
 
@@ -57,7 +57,7 @@ class MainDriverFlushClassificationTest {
 
 	@Test
 	void immediateReconnect_staysFlushFailure() {
-		ImmediateReconnectException e = new ImmediateReconnectException(new RevisionFieldDisruptedException("Disrupted"));
+		ImmediateReconnectException e = new ImmediateReconnectException(new EpochMismatchException("Disrupted"));
 		FlushFailureException result = assertInstanceOf(FlushFailureException.class,
 			MainDriver.classifyFlushFailure(e, RETRY_AFTER));
 		assertFalse(result instanceof RetryableFlushException,

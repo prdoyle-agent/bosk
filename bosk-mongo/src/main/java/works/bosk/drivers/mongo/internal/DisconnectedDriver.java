@@ -4,6 +4,7 @@ import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import lombok.RequiredArgsConstructor;
 import org.bson.BsonDocument;
 import org.bson.BsonTimestamp;
+import org.jspecify.annotations.Nullable;
 import works.bosk.Identifier;
 import works.bosk.Reference;
 import works.bosk.StateTreeNode;
@@ -94,6 +95,11 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
+	public @Nullable BsonTimestamp appliedThrough() {
+		return null;
+	}
+
+	@Override
 	public StateAndMetadata<R> loadAllState() {
 		throw disconnected();
 	}
@@ -118,7 +124,7 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	 * <p>
 	 * A stale view of a healthy database is worth reconnecting to immediately:
 	 * <ul>
-	 * <li>{@link RevisionDisruptedException} can be a symptom of a
+	 * <li>{@link EpochMismatchException} can be a symptom of a
 	 * {@link MainDriver#refurbish() refurbish} to another format, leaving the
 	 * driver looking at documents that no longer exist.</li>
 	 * <li>{@link FormatChangedDuringUpdateException} means an update lost a race
@@ -133,7 +139,7 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	 */
 	private DisconnectedException disconnected() {
 		return switch (reason) {
-			case RevisionDisruptedException e -> new ImmediateReconnectException(e);
+			case EpochMismatchException e -> new ImmediateReconnectException(e);
 			case FormatChangedDuringUpdateException e -> new ImmediateReconnectException(e);
 			default -> new DisconnectedException(reason);
 		};

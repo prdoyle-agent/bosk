@@ -449,8 +449,8 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 						Identifier epoch;
 						boolean formatChanged;
 						StateAndMetadata<R> allState;
-						// loadAllState replaces the live driver's FlushLock, which event
-						// processing also updates, so the two must not run concurrently.
+						// Serialize the load with event processing: the driver used
+						// for the load must stay current for the whole operation.
 						synchronized (receiver) {
 							// Use the driver that does the load throughout: a retry can run after
 							// another replica refurbished the collection, so the driver this
@@ -755,9 +755,15 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				return;
 			}
 			FormatDriver<R> driver = currentFormatDriver();
-			BsonTimestamp applied = driver.onEvent(event);
-			if (applied != null) {
-				driver.markApplied(applied);
+			BsonTimestamp applied = driver.appliedThrough();
+			if (applied != null && eventTime.compareTo(applied) < 0) {
+				LOGGER.debug("Ignoring {} event at {}, before the driver's applied position {}",
+					event.getOperationType(), eventTime, applied);
+				return;
+			}
+			BsonTimestamp stateApplied = driver.onEvent(event);
+			if (stateApplied != null) {
+				driver.markApplied(stateApplied);
 			}
 		}
 
