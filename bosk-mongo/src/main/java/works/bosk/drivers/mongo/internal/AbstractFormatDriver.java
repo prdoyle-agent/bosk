@@ -1,6 +1,7 @@
 package works.bosk.drivers.mongo.internal;
 
 import com.mongodb.MongoException;
+import com.mongodb.MongoInterruptedException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import com.mongodb.client.model.changestream.UpdateDescription;
@@ -532,6 +533,14 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 					}
 				}
 			}
+		} catch (MongoInterruptedException e) {
+			// The driver sets the interrupt flag before throwing. Clear it and
+			// rethrow as an interrupt, so doRetryableDriverOperation retries
+			// without disconnecting a healthy driver.
+			Thread.interrupted();
+			InterruptedException exception = new InterruptedException("Interrupted while probing the change stream");
+			exception.initCause(e);
+			throw exception;
 		} catch (MongoException e) {
 			throw new FlushFailureException("Flush probe failed", e);
 		}
@@ -543,24 +552,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 
 	private static final long PROBE_AWAIT_MS = 1;
 	private static final int PROBE_BATCH_SIZE = 100;
-
-	/**
-	 * Checks that {@code document} carries this driver's epoch.
-	 * <p>
-	 * Revisions from a different epoch are not comparable with the ones this
-	 * driver has applied, so {@link #flush()} must not wait on them.
-	 *
-	 * @throws EpochMismatchException if it does not, meaning the collection has
-	 * been reinitialized or refurbished since this driver loaded it
-	 */
-	protected void checkEpoch(BsonDocument document) throws EpochMismatchException {
-		BsonString expected = new BsonString(epoch.toString());
-		BsonValue found = document.get(DocumentFields.epoch.name());
-		if (!expected.equals(found)) {
-			throw new EpochMismatchException("State document " + document.getString("_id").getValue()
-				+ " has epoch " + found + ", but this driver is using " + epoch);
-		}
-	}
 
 	@Override
 	public void close() {

@@ -10,9 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class DisconnectedDriverTest {
 
 	@Test
-	void epochMismatch_immediateReconnect() {
+	void formatChangedDuringUpdate_immediateReconnect() {
 		var driver = new DisconnectedDriver<TestEntity>(
-			new EpochMismatchException("Collection epoch has changed"));
+			new FormatChangedDuringUpdateException("Collection format changed"));
 		assertThrows(ImmediateReconnectException.class, driver::flush);
 	}
 
@@ -22,7 +22,7 @@ class DisconnectedDriverTest {
 			new IllegalStateException("Something else went wrong"));
 		DisconnectedException e = assertThrows(DisconnectedException.class, driver::flush);
 		assertEquals(DisconnectedException.class, e.getClass(),
-			"Only epoch or format disruptions warrant an immediate reconnect");
+			"Only a format change warrants an immediate reconnect");
 	}
 
 }
