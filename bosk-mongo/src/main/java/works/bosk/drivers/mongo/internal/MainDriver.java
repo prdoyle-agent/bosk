@@ -1205,6 +1205,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		LOGGER.debug("publishFormatDriver({}) (was {})", newFormatDriver.getClass().getSimpleName(), currentFormatDriver().getClass().getSimpleName());
 		try {
 			driversLock.lock();
+			newFormatDriver.installBarrier(loadTime);
 			currentFormatDriver().close();
 			drivers = new Drivers<>(newFormatDriver, newUpdateDriver(newFormatDriver), Optional.of(loadTime));
 			LOGGER.debug("Signaling");
