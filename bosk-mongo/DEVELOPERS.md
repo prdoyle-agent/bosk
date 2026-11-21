@@ -249,7 +249,7 @@ Every state document carries the `state` payload plus metadata that the driver n
 | Field | Purpose |
 | --- | --- |
 | `_id` | The document's location in the conceptual state tree, so change stream events identify it |
-| `epoch` | A per-document copy of the manifest's epoch, a UUID that changes when the collection is initialized or refurbished into another format. Writes include it in their filter, so a stale write matches nothing instead of corrupting a document whose format it does not understand; a flush, whose revision reads are not atomic, compares it in each document to tell which revisions are safe to wait for |
+| `epoch` | A per-document copy of the manifest's epoch, a UUID that changes when the collection is initialized or refurbished into another format. Writes include it in their filter, so a stale write matches nothing instead of corrupting a document whose format it does not understand. An INSERT or REPLACE carrying a different epoch makes the receiver reload; an update that modifies it is rejected |
 | `incarnation` | Distinguishes one lifetime of the document's `revision` counter |
 | `revision` | Bumped by the topmost write of a transaction: the flush unit, the dedup key, and the signal that a transaction's event tree is complete |
 | `lockId` | Makes a transaction that read the document a writer of it, so a concurrent writer conflicts |
@@ -290,15 +290,15 @@ This is expected rather than exceptional;
 it happens in particular when another bosk performs a `refurbish` to a different format.
 The `ChangeReceiver` reloads the state and continues without treating it as a problem.
 
-The `FormatDriver` keeps a `FlushLock` that tracks the revision number of every state document
-that has been applied downstream.
-When `loadAllState` reads the database, it seeds the lock one revision short of each
-loaded revision; `onHasBeenApplied` then advances the lock once `MainDriver` has applied the
-loaded state to the in-memory tree.
-This prevents a flush that is retrying across a reconnect from reporting success while the
-in-memory state is still stale.
-Each change event advances the revisions it carries, and `flush()` waits for the revisions it
-reads from the database to appear in the lock.
+The `FormatDriver` keeps a `FlushBarrier` that records the cluster time of the last event
+whose changes have been submitted downstream.
+The barrier has no position until the driver marks the initial state's position with
+`markSubmitted`: the snapshot's cluster time, or the commit that initialized the collection.
+The receiver thread marks it before it processes any event, so the first position is always
+the initial state's. This prevents a flush that is retrying across a reconnect from starting
+before the initial state has been handed to the downstream driver.
+Each event whose changes are submitted advances the cluster time, and `flush()` captures it, then probes the change
+stream for events after it and waits for the receiver to submit them.
 
 #### Division of responsibilities
 
