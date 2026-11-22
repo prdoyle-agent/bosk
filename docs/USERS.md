@@ -1001,6 +1001,13 @@ If something has gone wrong and you need to do an emergency repair,
 `MongoDriver` will try to accommodate your changes, especially if you increment the `revision`
 number of the topmost document you changed.
 See `MongoDriverRecoveryTest` for some of the scenarios we've envisaged and tested.
+Deleting the root state document is a particular kind of intervention:
+outside a refurbish, the driver never deletes it,
+so the deletion signals that the state is being replaced.
+Every connected instance disconnects and reloads.
+Rebuild a valid state and the instances reconnect and load it.
+A refurbish has the same effect, because it deletes and rewrites the root,
+so observers reload instead of applying the rewrite in place.
 It cannot, though, accommodate invalid collection contents.
 For example, a state document whose `epoch` disagrees with the manifest's makes the collection invalid,
 because the document was written in a different epoch than the manifest declares.

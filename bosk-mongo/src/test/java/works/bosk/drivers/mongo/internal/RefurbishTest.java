@@ -3,12 +3,14 @@ package works.bosk.drivers.mongo.internal;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import java.io.IOException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 import org.bson.BsonDocument;
 import org.bson.BsonString;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.slf4j.Logger;
@@ -17,6 +19,7 @@ import works.bosk.Bosk;
 import works.bosk.BoskConfig;
 import works.bosk.drivers.mongo.MongoDriver;
 import works.bosk.drivers.mongo.internal.TestParameters.ParameterSet;
+import works.bosk.exceptions.RetryableFlushException;
 import works.bosk.junit.InjectFields;
 import works.bosk.junit.InjectorMethod;
 import works.bosk.logback.ReplayLogsOnFailure;
@@ -24,8 +27,10 @@ import works.bosk.testing.drivers.state.TestEntity;
 import works.bosk.testing.drivers.state.TestValues;
 import works.bosk.testing.drivers.state.UpgradeableEntity;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static works.bosk.testing.BoskTestUtils.boskName;
 
 
@@ -36,18 +41,32 @@ import static works.bosk.testing.BoskTestUtils.boskName;
 @InjectFields
 @ReplayLogsOnFailure
 public class RefurbishTest extends AbstractMongoDriverTest {
-	ErrorRecordingChangeListener.ErrorRecorder errorRecorder;
-
-	@BeforeEach
-	void setupErrorRecording() {
-		errorRecorder = new ErrorRecordingChangeListener.ErrorRecorder();
-		MainDriver.setProbes(TestProbes.noop()
-			.withListenerFactory(downstream -> new ErrorRecordingChangeListener(errorRecorder, downstream)));
-	}
+	/**
+	 * One recorder per driver stack: the list is only touched on the test
+	 * thread, while constructing the bosks, and each receiver writes only its
+	 * own recorder.
+	 */
+	private final List<ErrorRecordingChangeListener.ErrorRecorder> errorRecorders = new ArrayList<>();
 
 	@AfterEach
 	void resetErrorRecording() {
 		MainDriver.resetProbes();
+	}
+
+	/**
+	 * Installs a fresh recorder for the driver stack of the next bosk
+	 * constructed on this thread.
+	 */
+	private ErrorRecordingChangeListener.ErrorRecorder newErrorRecorder() {
+		var recorder = new ErrorRecordingChangeListener.ErrorRecorder();
+		errorRecorders.add(recorder);
+		MainDriver.setProbes(TestProbes.noop()
+			.withListenerFactory(downstream -> new ErrorRecordingChangeListener(recorder, downstream)));
+		return recorder;
+	}
+
+	private void assertAllClear(String description) {
+		errorRecorders.forEach(recorder -> recorder.assertAllClear(description));
 	}
 
 	@InjectorMethod
@@ -59,6 +78,7 @@ public class RefurbishTest extends AbstractMongoDriverTest {
 	void refurbish_createsField(TestInfo testInfo) throws IOException, InterruptedException {
 		// We'll use this as an honest observer of the actual state
 		LOGGER.debug("Create Original bosk");
+		var originalErrors = newErrorRecorder();
 		Bosk<TestEntity> originalBosk = new Bosk<>(
 			boskName("Original"),
 			TestEntity.class,
@@ -66,6 +86,7 @@ public class RefurbishTest extends AbstractMongoDriverTest {
 			BoskConfig.<TestEntity>builder().driverFactory(createDriverFactory(logController, testInfo)).build());
 
 		LOGGER.debug("Create Upgradeable bosk");
+		newErrorRecorder();
 		Bosk<UpgradeableEntity> upgradeableBosk = new Bosk<>(
 			boskName("Upgradeable"),
 			UpgradeableEntity.class,
@@ -81,7 +102,7 @@ public class RefurbishTest extends AbstractMongoDriverTest {
 
 		LOGGER.debug("Call refurbish");
 		upgradeableBosk.getDriver(MongoDriver.class).refurbish();
-		originalBosk.driver().flush(); // Not the bosk that did refurbish!
+		flushEventually(originalBosk); // Not the bosk that did refurbish!
 
 		LOGGER.debug("Check state after");
 		Optional<TestValues> after;
@@ -90,12 +111,15 @@ public class RefurbishTest extends AbstractMongoDriverTest {
 		}
 		assertEquals(Optional.of(TestValues.blank()), after); // Now it's there
 
-		errorRecorder.assertAllClear("after test");
+		assertEquals(0, originalErrors.failureCount, "No connection failures");
+		assertTrue(originalErrors.disconnections.stream().allMatch(CollectionRewrittenException.class::isInstance),
+			"A refurbish may only cause the expected reload: " + originalErrors);
 	}
 
 	@Test
 	void refurbish_fixesMetadata(TestInfo testInfo) throws IOException, InterruptedException {
 		// Set up the database so it looks basically right
+		newErrorRecorder();
 		Bosk<TestEntity> initialBosk = new Bosk<>(
 			boskName("Initial"),
 			TestEntity.class,
@@ -113,6 +137,7 @@ public class RefurbishTest extends AbstractMongoDriverTest {
 		addFields(collection, bogusField);
 
 		// Make the bosk whose refurbish operation we want to test
+		newErrorRecorder();
 		Bosk<TestEntity> bosk = new Bosk<>(
 			boskName("Main"),
 			TestEntity.class,
@@ -158,9 +183,26 @@ public class RefurbishTest extends AbstractMongoDriverTest {
 			}
 		}
 
-		errorRecorder.assertAllClear("after test");
+		assertAllClear("after test");
 	}
 
+
+	private static void flushEventually(Bosk<?> bosk) throws IOException, InterruptedException {
+		long deadline = System.nanoTime() + SECONDS.toNanos(30);
+		while (true) {
+			try {
+				bosk.driver().flush();
+				return;
+			} catch (RetryableFlushException e) {
+				long remaining = deadline - System.nanoTime();
+				if (remaining <= 0) {
+					throw e;
+				}
+				long waitNanos = Math.min(e.retryAfter().toNanos(), remaining);
+				Thread.sleep(Duration.ofNanos(waitNanos));
+			}
+		}
+	}
 
 	private static final Logger LOGGER = LoggerFactory.getLogger(RefurbishTest.class);
 }
