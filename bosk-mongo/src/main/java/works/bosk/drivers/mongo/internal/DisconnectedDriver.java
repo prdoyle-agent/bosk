@@ -80,7 +80,7 @@ final class DisconnectedDriver<R extends StateTreeNode> implements FormatDriver<
 	}
 
 	@Override
-	public void onEvent(ChangeStreamDocument<BsonDocument> event) {
+	public EventOutcome onEvent(ChangeStreamDocument<BsonDocument> event) {
 		throw disconnected();
 	}
 

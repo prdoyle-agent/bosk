@@ -13,7 +13,6 @@ import java.util.function.BooleanSupplier;
 import org.bson.BsonDocument;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonString;
-import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -167,7 +166,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 	 * {@link MainDriver} writes).
 	 */
 	@Override
-	public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
+	public EventOutcome onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
 		fieldTracker.processEvent(event);
 		assert event.getDocumentKey() != null;
 		if (isManifestID(event.getDocumentKey().get("_id"))) {
@@ -176,19 +175,11 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forSequoia(epoch));
-			BsonTimestamp position = ignoredEventSubmittedTime(event);
-			if (position != null) {
-				markSubmitted(position);
-			}
-			return;
+			return EventOutcome.of(ignoredEventSubmittedTime(event));
 		}
 		if (!DOCUMENT_FILTER.equals(event.getDocumentKey())) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {}", event.getDocumentKey());
-			BsonTimestamp position = ignoredEventSubmittedTime(event);
-			if (position != null) {
-				markSubmitted(position);
-			}
-			return;
+			return EventOutcome.of(ignoredEventSubmittedTime(event));
 		}
 		validateEventEpoch(event);
 		switch (event.getOperationType()) {
@@ -237,7 +228,7 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 				throw new UnprocessableEventException("Cannot process event", event.getOperationType());
 			}
 		}
-		markSubmitted(requireNonNull(event.getClusterTime()));
+		return EventOutcome.of(requireNonNull(event.getClusterTime()));
 	}
 
 	//

@@ -37,7 +37,7 @@ class FlushBarrier {
 	 */
 	private @Nullable BsonTimestamp submittedThrough;
 	private boolean closed;
-	private int waiters;
+	private int waiterCount;
 
 	FlushBarrier() {
 		LOGGER.debug("New flush barrier [{}]", identityHashCode(this));
@@ -101,11 +101,11 @@ class FlushBarrier {
 		if (remainingNanos <= 0) {
 			throw new FlushTimeoutException("Timed out waiting for " + description);
 		}
-		waiters++;
+		this.waiterCount++;
 		try {
 			TimeUnit.NANOSECONDS.timedWait(this, remainingNanos);
 		} finally {
-			waiters--;
+			this.waiterCount--;
 		}
 	}
 
@@ -125,7 +125,7 @@ class FlushBarrier {
 	 * @return the number of threads currently blocked in this barrier
 	 */
 	synchronized int waiterCount() {
-		return waiters;
+		return waiterCount;
 	}
 
 	private static final Logger LOGGER = LoggerFactory.getLogger(FlushBarrier.class);
