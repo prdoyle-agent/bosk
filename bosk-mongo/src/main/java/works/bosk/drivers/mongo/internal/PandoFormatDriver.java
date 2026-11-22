@@ -439,10 +439,11 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 * {@link MainDriver} writes).
 	 */
 	@Override
-	public EventOutcome onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
+	public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
 		if (isLockOnlyUpdate(event)) {
 			LOGGER.trace("Ignoring lock-only update on {}", event.getDocumentKey());
-			return EventOutcome.of(submitOrDeferIgnoredPosition(event));
+			submitIgnoredPosition(event);
+			return;
 		}
 		fieldTracker.processEvent(event);
 		assert event.getDocumentKey() != null;
@@ -453,11 +454,13 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forPando(format, epoch));
-			return EventOutcome.of(submitOrDeferIgnoredPosition(event));
+			submitIgnoredPosition(event);
+			return;
 		}
 		if (!(bsonDocumentID instanceof BsonString s) || !(s.getValue().contains("|"))) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {} type {}", event.getDocumentKey(), bsonDocumentID.getClass());
-			return EventOutcome.of(submitOrDeferIgnoredPosition(event));
+			submitIgnoredPosition(event);
+			return;
 		}
 		if (event.getOperationType() == DELETE && ROOT_DOCUMENT_ID.equals(bsonDocumentID)) {
 			throw new CollectionRewrittenException("Root document has been deleted", event.getOperationType());
@@ -465,8 +468,8 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		validateEventEpoch(event);
 
 		// This is an event we care about
-		BsonTimestamp submitted = latest(routeEvent(event), pendingIgnoredIfIdle());
-		return EventOutcome.of(submitted);
+		routeEvent(event);
+		markPendingIgnoredIfIdle();
 	}
 
 	/**
@@ -476,25 +479,15 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 */
 	@Override
 	protected @Nullable BsonTimestamp ignoredEventSubmittedTime(ChangeStreamDocument<BsonDocument> event) {
-		return event.getTxnNumber() == null ? requireNonNull(event.getClusterTime()) : null;
+		if (event.getTxnNumber() == null) {
+			return requireNonNull(event.getClusterTime());
+		}
+		BsonTimestamp time = requireNonNull(event.getClusterTime());
+		pendingIgnored = latest(pendingIgnored, time);
+		return pendingIgnoredIfIdle();
 	}
 
 	private @Nullable BsonTimestamp pendingIgnored;
-
-	/**
-	 * @return the position to record as submitted, or null if it must wait until
-	 * no tree is pending
-	 */
-	private @Nullable BsonTimestamp submitOrDeferIgnoredPosition(ChangeStreamDocument<BsonDocument> event) {
-		BsonTimestamp position = ignoredEventSubmittedTime(event);
-		if (position != null) {
-			return position;
-		} else {
-			BsonTimestamp time = requireNonNull(event.getClusterTime());
-			pendingIgnored = latest(pendingIgnored, time);
-			return pendingIgnoredIfIdle();
-		}
-	}
 
 	private @Nullable BsonTimestamp pendingIgnoredIfIdle() {
 		if (pendingIgnored != null && !demultiplexer.hasQueuedEvents()) {
@@ -505,10 +498,17 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		return null;
 	}
 
-	private @Nullable BsonTimestamp routeEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException {
+	private void markPendingIgnoredIfIdle() {
+		BsonTimestamp position = pendingIgnoredIfIdle();
+		if (position != null) {
+			markSubmitted(position);
+		}
+	}
+
+	private void routeEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException {
 		if (event.getTxnNumber() == null) {
 			LOGGER.debug("Processing standalone event {} on {}", event.getOperationType(), event.getDocumentKey());
-			return processTree(singletonList(event));
+			processTree(singletonList(event));
 		} else {
 			demultiplexer.add(event);
 			// The write marked TOPMOST is the transaction's topmost one: the
@@ -517,10 +517,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			validateWriteRole(event, role);
 			if (role == WriteRole.TOPMOST) {
 				LOGGER.debug("Processing topmost write {} on {}", event.getOperationType(), event.getDocumentKey());
-				return processTree(demultiplexer.pop(event));
+				processTree(demultiplexer.pop(event));
 			} else {
 				LOGGER.debug("Queueing event {} on {}", event.getOperationType(), event.getDocumentKey());
-				return null;
 			}
 		}
 	}
@@ -623,12 +622,12 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		return true;
 	}
 
-	private @Nullable BsonTimestamp processTree(List<ChangeStreamDocument<BsonDocument>> treeEvents) throws UnprocessableEventException {
+	private void processTree(List<ChangeStreamDocument<BsonDocument>> treeEvents) throws UnprocessableEventException {
 		if (treeEvents.isEmpty()) {
-			return null;
+			return;
 		}
 		// A transaction's events may span several oplog entries, so they need not
-		// share a cluster time. The tree is the unit of application, so return
+		// share a cluster time. The tree is the unit of application, so mark
 		// the latest time among its events.
 		BsonTimestamp submitted = treeEvents.stream()
 			.map(ChangeStreamDocument::getClusterTime)
@@ -677,7 +676,9 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 				}
 			}
 		}
-		return submitted;
+		if (submitted != null) {
+			markSubmitted(submitted);
+		}
 	}
 
 	private static @Nullable BsonTimestamp latest(@Nullable BsonTimestamp first, @Nullable BsonTimestamp second) {

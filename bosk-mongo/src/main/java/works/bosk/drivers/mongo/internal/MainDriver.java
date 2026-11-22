@@ -766,10 +766,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 					event.getOperationType(), eventTime, submitted);
 				return;
 			}
-			EventOutcome outcome = driver.onEvent(event);
-			if (outcome instanceof EventOutcome.SubmittedDownstream(var position)) {
-				driver.markSubmitted(position);
-			}
+			driver.onEvent(event);
 		}
 
 		private Object getDocumentKeyValue(ChangeStreamDocument<BsonDocument> event) {
