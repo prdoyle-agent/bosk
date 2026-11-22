@@ -188,6 +188,8 @@ Wrangler interfaces (e.g. `OneMemberWrangler`, `MemberWrangler`, `Gatherer`) mus
 - Each **logical change** gets its own commit: one commit per bug fix (fix + test), one per refactoring, one per feature.
 - Preparatory refactoring commits should start their summary with `Refactor: `, which is reserved for pure code rearrangements: a refactoring must never change behaviour. If a commit changes behaviour, even as a step toward the goal, it is a feature or a bug fix, not a refactor.
 - Fixes for pre-existing bugs can start their summary with `Fix: `.
+- Prefixes are optional. Use one to classify the change when it helps; not every commit needs one.
+- A single-line message is fine when the summary says everything. Don't write a body just to have one.
 - Tests belong in the same commit as the code that motivated them (not in a separate "Tests" commit).
 - The commit that introduces a new feature should also introduce at least one real use of it, so the commit is self-contained and testable. Don't land an API in one commit and its first caller in another. The exception to this rule is a facility that is clearly generally useful on its own, such as a general-purpose utility, which needs no motivating caller.
 - Commits should be in this overall order:
@@ -260,6 +262,8 @@ Wrangler interfaces (e.g. `OneMemberWrangler`, `MemberWrangler`, `Gatherer`) mus
 - Trust Gradle's up-to-date checks. Don't pass `--rerun` or `--rerun-tasks` by default; use `--rerun` only when chasing a failure that might be intermittent.
 - Java assertions (-ea) are enabled for tests
 - Do not dismiss test failures as "pre-existing". We must fix all failures. Pre-existing failures can be deferred until after the main work, but we must ultimately fix them.
+- The test suite is solid and trustworthy. Treat it as a reliable signal: a failure means a real defect, not that the suite is flaky or "known to fall over". Do not dismiss a failure as environmental or legacy.
+- A test failure or a warning is a defect until explained; a passing rerun is evidence, not an explanation. If you are deep in a context-heavy task and have established that a failure is unrelated to the current change, it is fine to set it aside and come back rather than derail the task. But the current work is not finished until that failure's root cause is understood and fixed, and the suite must pass cleanly, with no warnings.
 
 ### Miscellaneous
 
