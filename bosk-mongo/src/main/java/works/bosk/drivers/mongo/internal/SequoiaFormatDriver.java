@@ -14,6 +14,7 @@ import org.bson.BsonDocument;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonString;
 import org.bson.BsonValue;
+import org.bson.conversions.Bson;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -175,12 +176,10 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forSequoia(epoch));
-			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		if (!DOCUMENT_FILTER.equals(event.getDocumentKey())) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {}", event.getDocumentKey());
-			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		validateEventEpoch(event);
@@ -231,6 +230,13 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			}
 		}
 		markSubmitted(requireNonNull(event.getClusterTime()));
+	}
+
+	@Override
+	protected Bson stateWriteFilter() {
+		// Sequoia keeps the whole state in the root document, which is written
+		// by a standalone update.
+		return DOCUMENT_FILTER;
 	}
 
 	//

@@ -48,8 +48,8 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	/**
 	 * Processes one change event, marking the cluster time through which the
 	 * receiver has submitted the event's changes downstream once those changes
-	 * are ready. An event that needs nothing submitted is trivially submitted
-	 * through.
+	 * are ready. A transaction is submitted as a whole at its topmost write; a
+	 * standalone event is submitted on its own.
 	 */
 	void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException;
 

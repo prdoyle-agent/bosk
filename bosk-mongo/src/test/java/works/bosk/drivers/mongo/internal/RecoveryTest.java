@@ -157,23 +157,34 @@ class RecoveryTest {
 		 * {@code actual} is evaluated with a read session open on the current thread.
 		 */
 		<T> void assertEventuallyEquals(Bosk<?> bosk, T expected, Supplier<T> actual) throws IOException, InterruptedException {
-			T value;
 			if (flushOrWait == FlushOrWait.FLUSH) {
 				bosk.driver().flush();
-				value = readUnderSession(bosk, actual);
+				assertEquals(expected, readUnderSession(bosk, actual));
 			} else {
-				long deadline = System.nanoTime() + WAIT_BUDGET.toNanos();
-				long intervalNanos = WAIT_INITIAL_POLL.toNanos();
-				value = readUnderSession(bosk, actual);
-				while (!expected.equals(value)) {
-					long remainingNanos = deadline - System.nanoTime();
-					if (remainingNanos <= 0) {
-						break;
-					}
-					Thread.sleep(Duration.ofNanos(Math.min(intervalNanos, remainingNanos)));
-					intervalNanos = Math.min(intervalNanos * 2, WAIT_MAX_POLL.toNanos());
-					value = readUnderSession(bosk, actual);
+				assertEventuallyRecovers(bosk, expected, actual);
+			}
+		}
+
+		/**
+		 * Asserts that {@code actual} eventually equals {@code expected} without
+		 * flushing, in both {@link FlushOrWait} modes.
+		 * <p>
+		 * Use this for changes a flush does not promise to observe, such as a
+		 * write made directly to the database that the receiver rejects and
+		 * reloads.
+		 */
+		<T> void assertEventuallyRecovers(Bosk<?> bosk, T expected, Supplier<T> actual) throws IOException, InterruptedException {
+			long deadline = System.nanoTime() + WAIT_BUDGET.toNanos();
+			long intervalNanos = WAIT_INITIAL_POLL.toNanos();
+			T value = readUnderSession(bosk, actual);
+			while (!expected.equals(value)) {
+				long remainingNanos = deadline - System.nanoTime();
+				if (remainingNanos <= 0) {
+					break;
 				}
+				Thread.sleep(Duration.ofNanos(Math.min(intervalNanos, remainingNanos)));
+				intervalNanos = Math.min(intervalNanos * 2, WAIT_MAX_POLL.toNanos());
+				value = readUnderSession(bosk, actual);
 			}
 			assertEquals(expected, value);
 		}
@@ -410,7 +421,8 @@ class RecoveryTest {
 		/**
 		 * An operator editing the state directly does not update any metadata.
 		 * The change is still an ordinary change event at a later cluster time,
-		 * so the driver applies it without needing a version bump.
+		 * so the driver applies it without needing a version bump. A direct
+		 * database write is outside the flush guarantee, so poll for it.
 		 */
 		@Test
 		void operatorEditWithoutMetadataChange_isApplied() throws InterruptedException, IOException {
@@ -429,15 +441,16 @@ class RecoveryTest {
 				.updateOne(rootDocumentsFilter(),
 					new BsonDocument("$set", new BsonDocument("state.string", new BsonString("edited by operator"))));
 
-			assertEventuallyEquals(bosk, before.withString("edited by operator"),
+			assertEventuallyRecovers(bosk, before.withString("edited by operator"),
 				() -> bosk.rootReference().value());
 		}
 
 		/**
 		 * A hand-written transaction whose update has no {@code writeId} is not a
-		 * valid state write. The receiver rejects it and reloads, which is how the
-		 * edit becomes visible. In {@link FlushOrWait#WAIT} mode, only that
-		 * reconnect can make it visible, so this exercises the role validation.
+		 * valid state write. That is an external database update, so a flush does
+		 * not promise to observe it: the receiver eventually rejects the write and
+		 * reloads, which is how the edit becomes visible. Poll in both
+		 * {@link FlushOrWait} modes, which exercises the role validation.
 		 */
 		@Test
 		void transactionalEditWithoutWriteId_reconnectsAndReloads() throws Exception {
@@ -460,7 +473,7 @@ class RecoveryTest {
 				session.commitTransaction();
 			}
 
-			assertEventuallyEquals(bosk, before.withString("edited in a transaction"),
+			assertEventuallyRecovers(bosk, before.withString("edited in a transaction"),
 				() -> bosk.rootReference().value());
 		}
 

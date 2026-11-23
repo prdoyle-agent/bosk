@@ -47,13 +47,13 @@ import works.bosk.drivers.mongo.internal.TransactionalUpdateOperation.Outcome;
 import works.bosk.exceptions.InvalidTypeException;
 import works.bosk.exceptions.NotYetImplementedException;
 
+import static com.mongodb.client.model.Filters.or;
 import static com.mongodb.client.model.Filters.regex;
 import static com.mongodb.client.model.changestream.OperationType.DELETE;
 import static com.mongodb.client.model.changestream.OperationType.INSERT;
 import static com.mongodb.client.model.changestream.OperationType.REPLACE;
 import static java.util.Collections.singletonList;
 import static java.util.Comparator.comparing;
-import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.toCollection;
 import static java.util.stream.Collectors.toList;
 import static org.bson.BsonBoolean.TRUE;
@@ -80,13 +80,6 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	private final BsonSurgeon bsonSurgeon;
 	private final Demultiplexer demultiplexer = new Demultiplexer();
 	private final List<Reference<? extends EnumerableByIdentifier<?>>> graftPoints;
-
-	/**
-	 * The latest cluster time contributed by an ignored event that belongs to a
-	 * transaction, held until no tree is pending so the position can be marked
-	 * safely.
-	 */
-	private @Nullable BsonTimestamp pendingIgnored;
 
 	private static final BsonString ROOT_DOCUMENT_ID = new BsonString("|");
 
@@ -449,7 +442,6 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
 		if (isLockOnlyUpdate(event)) {
 			LOGGER.trace("Ignoring lock-only update on {}", event.getDocumentKey());
-			submitIgnoredPosition(event);
 			return;
 		}
 		fieldTracker.processEvent(event);
@@ -461,12 +453,10 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forPando(format, epoch));
-			submitIgnoredPosition(event);
 			return;
 		}
 		if (!(bsonDocumentID instanceof BsonString s) || !(s.getValue().contains("|"))) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {} type {}", event.getDocumentKey(), bsonDocumentID.getClass());
-			submitIgnoredPosition(event);
 			return;
 		}
 		if (event.getOperationType() == DELETE && ROOT_DOCUMENT_ID.equals(bsonDocumentID)) {
@@ -476,41 +466,16 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 
 		// This is an event we care about
 		routeEvent(event);
-		markPendingIgnoredIfIdle();
 	}
 
-	/**
-	 * An ignored event that belongs to a transaction marks nothing itself:
-	 * another transaction, or a later event of this one, may still have a tree
-	 * queued, so the time is deferred until no tree is pending.
-	 */
-	private void submitIgnoredPosition(ChangeStreamDocument<BsonDocument> event) {
-		BsonTimestamp time = requireNonNull(event.getClusterTime());
-		if (event.getTxnNumber() == null) {
-			markSubmitted(time);
-			return;
-		}
-		pendingIgnored = latest(pendingIgnored, time);
-		BsonTimestamp position = pendingIgnoredIfIdle();
-		if (position != null) {
-			markSubmitted(position);
-		}
-	}
-
-	private @Nullable BsonTimestamp pendingIgnoredIfIdle() {
-		if (pendingIgnored != null && !demultiplexer.hasQueuedEvents()) {
-			BsonTimestamp position = pendingIgnored;
-			pendingIgnored = null;
-			return position;
-		}
-		return null;
-	}
-
-	private void markPendingIgnoredIfIdle() {
-		BsonTimestamp position = pendingIgnoredIfIdle();
-		if (position != null) {
-			markSubmitted(position);
-		}
+	@Override
+	protected Bson stateWriteFilter() {
+		// The topmost write is the last state write in a transaction, so it is
+		// the one that submits the transaction downstream.
+		return or(
+			regex("fullDocument." + DocumentFields.writeId.name(), "^" + WriteRole.TOPMOST.prefix()),
+			regex("updateDescription.updatedFields." + DocumentFields.writeId.name(), "^" + WriteRole.TOPMOST.prefix())
+		);
 	}
 
 	private void routeEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException {

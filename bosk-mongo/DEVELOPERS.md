@@ -295,8 +295,15 @@ The receiver thread marks it before it processes any event, so the first positio
 the initial state's.
 This prevents a flush that is retrying across a reconnect from reporting success while the
 in-memory state is still stale.
-Each event whose changes are submitted advances the cluster time, and `flush()` captures it, then probes the change
-stream for events after it and waits for the receiver to submit them.
+Only a submitted change advances the cluster time: a transaction at its topmost
+write, a standalone event at itself.
+Ignored events and sub-part writes contribute no position.
+`flush()` first reads the manifest and root with local read concern to confirm
+the collection has not been rewritten, then captures the position and probes the
+change stream for state writes after it, waiting for the receiver to process them.
+A state write is a `top:` write in Pando and the root document write in Sequoia.
+A write made directly to the database is outside that guarantee: if it is invalid,
+the receiver eventually rejects it and reloads, but a flush need not wait for that.
 
 Pando treats a deletion of the root state document as disruptive: `onEvent`
 throws, and the receiver reconnects and reloads. Outside a refurbish, Bosk never

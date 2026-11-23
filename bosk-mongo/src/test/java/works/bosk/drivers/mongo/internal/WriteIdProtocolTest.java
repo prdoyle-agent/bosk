@@ -191,7 +191,7 @@ class WriteIdProtocolTest extends AbstractMongoDriverTest {
 	}
 
 	@Test
-	void ignoredEventAfterFinalWriteStillAdvancesTheBarrier() throws Exception {
+	void ignoredEventAfterFinalWriteDoesNotBlockFlush() throws Exception {
 		Bosk<TestEntity> bosk = newRecordingBosk();
 
 		try (var session = mongoService.client().startSession()) {
@@ -211,7 +211,7 @@ class WriteIdProtocolTest extends AbstractMongoDriverTest {
 		assertEquals("edited in a transaction", rootString(bosk),
 			"The transaction's state must be applied");
 		assertTrue(disconnections.isEmpty(),
-			"A flush must not need a reconnect for an ignored event after the final write: " + disconnections);
+			"A trailing ignored event must not need a reconnect: " + disconnections);
 	}
 
 	@Test

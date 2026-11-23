@@ -1056,9 +1056,10 @@ Pando's state documents carry three markers that are easy to confuse; only `lock
   It must be fresh every time because MongoDB reports only fields whose value changed,
   and a write that changes nothing produces no change event.
 
-A flush does not read these fields.
-It captures the receiver's submitted cluster time and probes the change stream
-for anything after that cluster time.
+A flush does not read these fields to decide what to wait for.
+It reads the manifest and root with local read concern to confirm that the
+collection has not been rewritten, then captures the receiver's submitted
+cluster time and probes the change stream for state writes after it.
 
 ##### Format evolution
 

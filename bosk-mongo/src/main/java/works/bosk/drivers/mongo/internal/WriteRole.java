@@ -6,6 +6,8 @@ import org.bson.BsonValue;
 import org.bson.types.ObjectId;
 import org.jspecify.annotations.Nullable;
 
+import static java.util.Objects.requireNonNull;
+
 /**
  * The role a write plays in its transaction, which the writer records in the
  * {@code writeId} field of the document it writes. The receiver reads the role
@@ -52,6 +54,13 @@ enum WriteRole {
 			throw new AssertionError("UNMARKED writes carry no writeId");
 		}
 		return new BsonString(prefix + new ObjectId().toHexString());
+	}
+
+	/**
+	 * @return the prefix this role writes at the start of a {@code writeId}
+	 */
+	String prefix() {
+		return requireNonNull(prefix);
 	}
 
 	/**

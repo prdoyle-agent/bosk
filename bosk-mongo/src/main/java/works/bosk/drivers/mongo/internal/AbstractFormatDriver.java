@@ -2,6 +2,7 @@ package works.bosk.drivers.mongo.internal;
 
 import com.mongodb.MongoException;
 import com.mongodb.MongoInterruptedException;
+import com.mongodb.ReadConcern;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import com.mongodb.client.model.changestream.UpdateDescription;
@@ -17,6 +18,7 @@ import org.bson.BsonNull;
 import org.bson.BsonString;
 import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
+import org.bson.conversions.Bson;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +38,7 @@ import works.bosk.exceptions.InvalidTypeException;
 
 import static com.mongodb.client.model.Aggregates.match;
 import static com.mongodb.client.model.Aggregates.project;
+import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Projections.fields;
 import static com.mongodb.client.model.Projections.include;
@@ -431,9 +434,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 
 	@Override
 	public void flush() throws IOException, InterruptedException {
-		// The probes use the raw collection, which bypasses the session and sees
-		// only majority-committed changes, so flush needs no session or transaction.
+		// The state check reads the raw collection with local read concern, so it
+		// sees the latest manifest and root. The probes use the raw collection too,
+		// but expose only majority-committed changes.
 		collection.requireNoTransaction();
+		requireCollectionUnchanged();
 		// A single absolute deadline for the whole attempt: both waits stop at the
 		// same instant, so their combined time cannot exceed flushTimeout.
 		long flushDeadline = System.nanoTime() + flushTimeout.toNanos();
@@ -441,6 +446,51 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		LOGGER.debug("| Flush downstream");
 		downstream.flush();
 	}
+
+	/**
+	 * Reads the manifest and root with local read concern, so it sees the latest
+	 * state rather than a snapshot. If either no longer matches what this driver
+	 * loaded, fails the flush so the caller disconnects and reloads.
+	 *
+	 * @throws FlushFailureException if the collection has been rewritten or
+	 * removed since this driver loaded
+	 */
+	private void requireCollectionUnchanged() throws FlushFailureException {
+		MongoCollection<BsonDocument> local = collection.rawCollection().withReadConcern(ReadConcern.LOCAL);
+		BsonDocument manifestDocument = local
+			.find(new BsonDocument("_id", MANIFEST_ID))
+			.limit(1)
+			.first();
+		if (manifestDocument == null) {
+			throw new FlushFailureException("Manifest document is missing; reloading");
+		}
+		Manifest manifest;
+		try {
+			manifest = formatter.decodeManifest(manifestDocument);
+		} catch (UnrecognizedFormatException e) {
+			throw new FlushFailureException("Manifest is no longer readable; reloading", e);
+		}
+		if (!manifest.equals(Manifest.forFormat(format(), epoch))) {
+			throw new FlushFailureException("Manifest no longer matches the loaded format; reloading");
+		}
+		BsonDocument rootDocument = local
+			.find(rootDocumentsFilter())
+			.limit(1)
+			.first();
+		if (rootDocument == null) {
+			throw new FlushFailureException("Root document is missing; reloading");
+		}
+		BsonValue rootEpoch = rootDocument.get(DocumentFields.epoch.name());
+		if (!(rootEpoch instanceof BsonString s) || !s.getValue().equals(epoch.toString())) {
+			throw new FlushFailureException("Root document epoch has changed; reloading");
+		}
+	}
+
+	/**
+	 * Selects the writes that complete a Bosk change in this format. A flush
+	 * waits for these and ignores every other event.
+	 */
+	protected abstract Bson stateWriteFilter();
 
 	/**
 	 * Waits until the receiver's submitted cluster time is at or past a cluster
@@ -470,7 +520,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		MongoCollection<BsonDocument> raw = collection.rawCollection();
 		try {
 			try (var probe1 = raw.watch(List.of(
-					match(gt("clusterTime", submittedThrough)),
+					match(and(gt("clusterTime", submittedThrough), stateWriteFilter())),
 					project(include("clusterTime"))))
 				.startAtOperationTime(submittedThrough)
 				.batchSize(PROBE_BATCH_SIZE)
@@ -484,7 +534,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 				}
 
 				checkDeadline(deadlineNanos);
-				try (var probe2 = raw.watch(List.of(project(include("clusterTime"))))
+				try (var probe2 = raw.watch(List.of(match(stateWriteFilter()), project(include("clusterTime"))))
 					.maxAwaitTime(MIN_WAIT_MS, MILLISECONDS)
 					.cursor()) {
 
