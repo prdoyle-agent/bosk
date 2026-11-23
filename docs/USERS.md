@@ -933,9 +933,6 @@ The final state is correct,
 but independent updates may be applied in the order the change stream chose rather than the order you submitted.
 Operations that become cross-shard transactions are slower and more conflict-prone, but they still work.
 
-`flush()` provides its usual guarantees only when the state collection is unsharded;
-on a sharded collection it is best-effort.
-
 In short: shard the state collection only if you need the write throughput and don't need `flush()` to work reliably.
 
 ##### Robustness and Serviceability
@@ -1038,7 +1035,7 @@ because the document was written in a different epoch than the manifest declares
 
 ##### Metadata fields
 
-Pando's state documents carry three markers that are easy to confuse; Sequoia's carry only `epoch`:
+Pando's state documents carry three markers that are easy to confuse; only `lockId` is specific to Pando:
 
 - `epoch`: belongs to the whole collection.
   It is minted when the collection is initialized or refurbished into another format,

@@ -451,14 +451,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		}
 	}
 
-	/**
-	 * @return true if {@code documentId} identifies the root document, as
-	 * selected by {@link #rootDocumentsFilter()}
-	 */
-	protected boolean isRootDocumentId(BsonString documentId) {
-		return documentId.equals(rootDocumentsFilter().get("_id"));
-	}
-
 	@Override
 	public void flush() throws IOException, InterruptedException {
 		// The probes use the raw collection, which bypasses the session and sees
@@ -523,18 +515,18 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 						checkDeadline(deadlineNanos);
 						var marker = probe2.tryNext();
 						if (marker != null) {
-							barrier.awaitSubmittedThrough(max(last, requireNonNull(marker.getClusterTime())), deadlineNanos);
+							barrier.awaitSubmittedThrough(latest(last, requireNonNull(marker.getClusterTime())), deadlineNanos);
 							return;
 						}
 						while (probe1.available() > 0) {
-							last = max(last, requireNonNull(probe1.next().getClusterTime()));
+							last = latest(last, requireNonNull(probe1.next().getClusterTime()));
 						}
 						var event = probe1.tryNext();
 						if (event == null) {
 							barrier.awaitSubmittedThrough(last, deadlineNanos);
 							return;
 						}
-						last = max(last, requireNonNull(event.getClusterTime()));
+						last = latest(last, requireNonNull(event.getClusterTime()));
 					}
 				}
 			}
@@ -551,8 +543,14 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		}
 	}
 
-	private static BsonTimestamp max(BsonTimestamp a, BsonTimestamp b) {
-		return a.compareTo(b) >= 0 ? a : b;
+	protected static @Nullable BsonTimestamp latest(@Nullable BsonTimestamp first, @Nullable BsonTimestamp second) {
+		if (first == null) {
+			return second;
+		}
+		if (second == null) {
+			return first;
+		}
+		return first.compareTo(second) >= 0 ? first : second;
 	}
 
 	private static void checkDeadline(long deadlineNanos) throws FlushTimeoutException {

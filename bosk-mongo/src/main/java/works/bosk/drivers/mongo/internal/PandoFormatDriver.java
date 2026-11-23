@@ -80,6 +80,7 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	private final BsonSurgeon bsonSurgeon;
 	private final Demultiplexer demultiplexer = new Demultiplexer();
 	private final List<Reference<? extends EnumerableByIdentifier<?>>> graftPoints;
+	private @Nullable BsonTimestamp pendingIgnored;
 
 	private static final BsonString ROOT_DOCUMENT_ID = new BsonString("|");
 
@@ -487,8 +488,6 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		return pendingIgnoredIfIdle();
 	}
 
-	private @Nullable BsonTimestamp pendingIgnored;
-
 	private @Nullable BsonTimestamp pendingIgnoredIfIdle() {
 		if (pendingIgnored != null && !demultiplexer.hasQueuedEvents()) {
 			BsonTimestamp position = pendingIgnored;
@@ -634,8 +633,6 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			.filter(Objects::nonNull)
 			.max(BsonTimestamp::compareTo)
 			.orElse(null);
-		// Ignored events in this transaction carry cluster times that the tree's own
-		// events do not cover, so include the latest one.
 		// The topmost write is always the last state write: the one that changed
 		// the shallowest document's state. (Initialization is the same: the root
 		// write carries both the state and the writeId.)
@@ -679,16 +676,6 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		if (submitted != null) {
 			markSubmitted(submitted);
 		}
-	}
-
-	private static @Nullable BsonTimestamp latest(@Nullable BsonTimestamp first, @Nullable BsonTimestamp second) {
-		if (first == null) {
-			return second;
-		}
-		if (second == null) {
-			return first;
-		}
-		return first.compareTo(second) >= 0 ? first : second;
 	}
 
 	private void propagateDownstream(ChangeStreamDocument<BsonDocument> topmostEvent, List<ChangeStreamDocument<BsonDocument>> priorEvents) throws UnprocessableEventException {

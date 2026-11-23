@@ -3,7 +3,7 @@ package works.bosk.drivers.mongo.internal;
 import works.bosk.exceptions.FlushFailureException;
 
 /**
- * A flush timed out waiting for the receiver to apply a change.
+ * A flush timed out waiting for the receiver to submit a change.
  * <p>
  * This is a retryable condition: the driver disconnects, waits for the change stream
  * to recover, and retries the flush. If it escapes the retry loop, {@link MainDriver}
