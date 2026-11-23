@@ -113,21 +113,18 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	}
 
 	@Override
-	public StateAndMetadata<R> loadAllState() throws IOException, InvalidCollectionContentsException {
+	public R loadAllState() throws IOException, InvalidCollectionContentsException {
 		BsonDocument stateDocument = readBsonState();
 		if (stateDocument == null) {
 			throw new IOException("No existing state in document");
 		}
 
-		R root;
 		try {
-			root = formatter.document2object(stateDocument, rootRef);
+			return formatter.document2object(stateDocument, rootRef);
 		} catch (BsonInvalidOperationException e) {
 			// Only this exception means the data is bad; the others mean the code is bad.
 			throw new InvalidCollectionContentsException(format(), "State document could not be decoded", e);
 		}
-
-		return new StateAndMetadata<>(root);
 	}
 
 	@Override

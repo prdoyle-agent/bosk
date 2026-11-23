@@ -141,9 +141,9 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 	}
 
 	@Override
-	public void writeAllState(StateAndMetadata<R> priorContents) {
+	public void writeAllState(R state) {
 		// Sequoia has only one document
-		BsonValue initialState = formatter.object2bsonValue(priorContents.state(), rootRef.targetType());
+		BsonValue initialState = formatter.object2bsonValue(state, rootRef.targetType());
 
 		// Note: the manifest is written by MainDriver, so the caller must have started
 		// a transaction that makes this state document write and the manifest write atomic.

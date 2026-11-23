@@ -144,7 +144,7 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 *
 	 * @throws InvalidCollectionContentsException if the collection contents don't match the declared format
 	 */
-	StateAndMetadata<R> loadAllState() throws IOException, InvalidCollectionContentsException;
+	R loadAllState() throws IOException, InvalidCollectionContentsException;
 
 	/**
 	 * Writes the state documents for the given state.
@@ -158,9 +158,9 @@ sealed public interface FormatDriver<R extends StateTreeNode>
 	 * by using upsert or replace operations, for example.
 	 * <p>
 	 * The manifest is written by {@link MainDriver}, not here.
-	 * @param priorContents the desired state; the format driver writes it as given
+	 * @param state the desired state; the format driver writes it as given
 	 */
-	void writeAllState(StateAndMetadata<R> priorContents);
+	void writeAllState(R state);
 
 	/**
 	 * @return a query filter that returns documents corresponding to the roots of the state tree.

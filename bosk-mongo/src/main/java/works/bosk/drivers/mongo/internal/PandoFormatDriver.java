@@ -80,6 +80,12 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	private final BsonSurgeon bsonSurgeon;
 	private final Demultiplexer demultiplexer = new Demultiplexer();
 	private final List<Reference<? extends EnumerableByIdentifier<?>>> graftPoints;
+
+	/**
+	 * The latest cluster time contributed by an ignored event that belongs to a
+	 * transaction, held until no tree is pending so the position can be marked
+	 * safely.
+	 */
 	private @Nullable BsonTimestamp pendingIgnored;
 
 	private static final BsonString ROOT_DOCUMENT_ID = new BsonString("|");
@@ -405,8 +411,8 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	}
 
 	@Override
-	public void writeAllState(StateAndMetadata<R> priorContents) {
-		BsonValue initialState = formatter.object2bsonValue(priorContents.state(), rootRef.targetType());
+	public void writeAllState(R state) {
+		BsonValue initialState = formatter.object2bsonValue(state, rootRef.targetType());
 
 		LOGGER.debug("** Initial upsert");
 		writeAllState(initialState);

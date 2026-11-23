@@ -339,7 +339,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		Throwable fallbackReason = null;
 		try {
 			LoadResult<R> loaded = loadState();
-			entireState = loaded.state().state();
+			entireState = loaded.state();
 
 			publishFormatDriver(loaded.driver(), loaded.snapshotTime());
 			// The state isn't in the tree yet, but the constructor won't return
@@ -355,7 +355,6 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			) {
 				Identifier epoch = Manifest.newEpoch();
 				FormatDriver<R> preferredDriver = newPreferredFormatDriver(epoch);
-				StateAndMetadata<R> priorContents = new StateAndMetadata<>(entireState);
 
 				// The state document(s) and the manifest must be written atomically,
 				// so that a failure partway through initialization doesn't leave the
@@ -363,7 +362,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				// starts a transaction itself: refurbish already starts its own.
 				queryCollection.ensureTransactionStarted();
 				try (var _ = boskInfo.context().withOnly(diagnosticAttributes)) {
-					preferredDriver.writeAllState(priorContents);
+					preferredDriver.writeAllState(entireState);
 				}
 				writeManifest(Manifest.forFormat(driverSettings.preferredDatabaseFormat(), epoch));
 				session.commitTransactionIfAny();
@@ -391,7 +390,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	 * was stored in, the state itself, and the time of the snapshot it was read
 	 * from.
 	 */
-	private record LoadResult<S extends StateTreeNode>(FormatDriver<S> driver, StateAndMetadata<S> state, BsonTimestamp snapshotTime) {}
+	private record LoadResult<S extends StateTreeNode>(FormatDriver<S> driver, S state, BsonTimestamp snapshotTime) {}
 
 	/**
 	 * Loads the database state in a consistent snapshot.
@@ -414,7 +413,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// the snapshot boundary, leaving nothing to compare against.
 			BsonTimestamp snapshotTime = queryCollection.establishSnapshot();
 			FormatDriver<R> driver = detectFormat();
-			StateAndMetadata<R> state = driver.loadAllState();
+			R state = driver.loadAllState();
 			return new LoadResult<>(driver, state, snapshotTime);
 		}
 	}
@@ -452,7 +451,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 						DatabaseFormat preferredFormat = driverSettings.preferredDatabaseFormat();
 						Identifier epoch;
 						boolean formatChanged;
-						StateAndMetadata<R> allState;
+						R allState;
 						// The load and event processing both use the live driver,
 						// so the two must not run concurrently.
 						synchronized (receiver) {
@@ -709,7 +708,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 
 				publishFormatDriver(loaded.driver(), loaded.snapshotTime());
 
-				downstream.submitReplacement(boskInfo.rootReference(), loaded.state().state());
+				downstream.submitReplacement(boskInfo.rootReference(), loaded.state());
 				LOGGER.debug("Done submitting downstream");
 
 				loaded.driver().markSubmitted(loaded.snapshotTime());

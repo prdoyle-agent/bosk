@@ -190,7 +190,7 @@ There are two `MongoDriver` methods that present special challenges to `FormatDr
 
 For these reasons, `FormatDriver` does not implement these two methods,
 but instead implements two simpler methods:
-- `loadAllState` performs a database read of the entire bosk state and metadata, and returns it in a `StateAndMetadata` object; and
+- `loadAllState` performs a database read of the entire bosk state, and returns it; and
 - `writeAllState` performs a database write of the bosk state documents.
 
 The manifest document, which declares the format of the collection contents, is written by
