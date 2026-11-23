@@ -478,14 +478,17 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 	 * another transaction, or a later event of this one, may still have a tree
 	 * queued, so the time is deferred until no tree is pending.
 	 */
-	@Override
-	protected @Nullable BsonTimestamp ignoredEventSubmittedTime(ChangeStreamDocument<BsonDocument> event) {
-		if (event.getTxnNumber() == null) {
-			return requireNonNull(event.getClusterTime());
-		}
+	private void submitIgnoredPosition(ChangeStreamDocument<BsonDocument> event) {
 		BsonTimestamp time = requireNonNull(event.getClusterTime());
+		if (event.getTxnNumber() == null) {
+			markSubmitted(time);
+			return;
+		}
 		pendingIgnored = latest(pendingIgnored, time);
-		return pendingIgnoredIfIdle();
+		BsonTimestamp position = pendingIgnoredIfIdle();
+		if (position != null) {
+			markSubmitted(position);
+		}
 	}
 
 	private @Nullable BsonTimestamp pendingIgnoredIfIdle() {

@@ -13,7 +13,6 @@ import java.util.function.BooleanSupplier;
 import org.bson.BsonDocument;
 import org.bson.BsonInvalidOperationException;
 import org.bson.BsonString;
-import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -176,12 +175,12 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			 * so incompatible database changes don't go unnoticed.
 			 */
 			validateManifestEvent(event, Manifest.forSequoia(epoch));
-			submitIgnoredPosition(event);
+			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		if (!DOCUMENT_FILTER.equals(event.getDocumentKey())) {
 			LOGGER.debug("Ignoring event for unrecognized document key: {}", event.getDocumentKey());
-			submitIgnoredPosition(event);
+			markSubmitted(requireNonNull(event.getClusterTime()));
 			return;
 		}
 		validateEventEpoch(event);
@@ -232,11 +231,6 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			}
 		}
 		markSubmitted(requireNonNull(event.getClusterTime()));
-	}
-
-	@Override
-	protected BsonTimestamp ignoredEventSubmittedTime(ChangeStreamDocument<BsonDocument> event) {
-		return requireNonNull(event.getClusterTime());
 	}
 
 	//

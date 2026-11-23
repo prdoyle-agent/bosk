@@ -432,25 +432,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		LOGGER.debug("Ignoring benign manifest change event");
 	}
 
-	/**
-	 * The cluster time an ignored event contributes, or null if it must wait
-	 * until no tree is pending. An ignored event changes no state, so its arrival
-	 * is itself proof that everything before it has been submitted. A format
-	 * driver whose events are assembled into transactions may defer this while a
-	 * tree is still pending.
-	 */
-	protected abstract @Nullable BsonTimestamp ignoredEventSubmittedTime(ChangeStreamDocument<BsonDocument> event);
-
-	/**
-	 * Marks the position an ignored event contributes, if it is ready.
-	 */
-	protected final void submitIgnoredPosition(ChangeStreamDocument<BsonDocument> event) {
-		BsonTimestamp position = ignoredEventSubmittedTime(event);
-		if (position != null) {
-			markSubmitted(position);
-		}
-	}
-
 	@Override
 	public void flush() throws IOException, InterruptedException {
 		// The probes use the raw collection, which bypasses the session and sees
