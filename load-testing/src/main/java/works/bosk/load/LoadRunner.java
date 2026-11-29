@@ -44,7 +44,11 @@ public final class LoadRunner {
 
 	public LoadResult run(LoadConfig config) throws InvalidTypeException, IOException, InterruptedException {
 		if (config.driver().isMongo()) {
-			try (MongoEnvironment mongo = MongoEnvironment.start()) {
+			String externalUri = System.getenv("MONGO_URI");
+			MongoEnvironment mongo = externalUri == null || externalUri.isBlank()
+				? MongoEnvironment.start()
+				: MongoEnvironment.external(externalUri);
+			try (mongo) {
 				mongo.dropCollection(MONGO_DATABASE, MONGO_COLLECTION);
 				AtomicReference<MongoDriver> mongoDriver = new AtomicReference<>();
 				try {
@@ -335,7 +339,8 @@ public final class LoadRunner {
 	}
 
 	private static void registerHooks(Bosk<TestEntity> bosk, LoadConfig config, AtomicBoolean hookActive) throws InvalidTypeException {
-		if (config.hookLatency().isZero()) {
+		boolean noopHook = "true".equals(System.getenv("LOAD_NOOP_HOOK"));
+		if (config.hookLatency().isZero() && !noopHook) {
 			return;
 		}
 		if (config.hookScope() == HookScope.ROOT) {
@@ -353,7 +358,7 @@ public final class LoadRunner {
 	}
 
 	private static void sleepIfActive(AtomicBoolean hookActive, LoadConfig config) throws InterruptedException {
-		if (hookActive.get()) {
+		if (hookActive.get() && !config.hookLatency().isZero()) {
 			Thread.sleep(config.hookLatency());
 		}
 	}

@@ -44,6 +44,10 @@ import static works.bosk.logging.MappedDiagnosticContext.setupMDC;
  * {@link #update} and {@link #register}; everything else takes the monitor itself.
  */
 final class HookRunner<R extends StateTreeNode> {
+	private static final boolean HOOKS_DISABLED = Boolean.getBoolean("bosk.hooks.disabled");
+	private static final boolean UPDATE_DISABLED = HOOKS_DISABLED || Boolean.getBoolean("bosk.hooks.updateDisabled");
+	private static final boolean DRAIN_DISABLED = HOOKS_DISABLED || Boolean.getBoolean("bosk.hooks.drainDisabled");
+
 	private final Bosk<R> bosk;
 	private final Object monitor;
 	private final List<HookRegistration<?>> hooks = new ArrayList<>();
@@ -94,6 +98,9 @@ final class HookRunner<R extends StateTreeNode> {
 	 * @param target    the reference the update was applied to
 	 */
 	void update(@Nullable R priorRoot, Reference<?> target) {
+		if (UPDATE_DISABLED) {
+			return;
+		}
 		assert holdsLock(monitor);
 		R rootForHook = bosk.currentRoot();
 		int hookEnd = hooks.size();
@@ -141,6 +148,9 @@ final class HookRunner<R extends StateTreeNode> {
 	 * that blocks other threads from submitting updates.
 	 */
 	void drainIfAllowed() {
+		if (DRAIN_DISABLED) {
+			return;
+		}
 		do {
 			if (drainPermit.tryAcquire()) {
 				try {
@@ -454,29 +464,17 @@ final class HookRunner<R extends StateTreeNode> {
 	 * @param diagnosticAttributes the context attributes of the triggering update
 	 */
 	private <S> void run(String hookName, BoskHook<S> hook, Reference<S> changedRef, R rootForHook, MapValue<String> diagnosticAttributes) throws InterruptedException {
-		FutureTask<Void> task = new FutureTask<>(() -> {
-			// We use two nested try statements here so that the "finally" clause runs within the diagnostic scope
-			try (
-				var _ = setupMDC(bosk.name, bosk.instanceID);
-				var _ = bosk.context.withOnly(diagnosticAttributes)
-			) {
-				try (var _ = bosk.newReadSession(rootForHook)) {
-					LOGGER.debug("Hook: RUN {}({})", hookName, changedRef);
-					hook.onChanged(changedRef);
-				} catch (InterruptedException e) {
-					LOGGER.warn("Bosk hook \"{}\" was interrupted; proceeding", hookName, e);
-				} catch (RuntimeException e) {
-					LOGGER.error("Bosk hook \"{}\" terminated with an exception, which usually indicates a bug. State updates may have been lost", hookName, e);
-
-					// Note that we don't catch Error. The practical reason is to allow users to write
-					// unit tests that throw AssertionError from hooks, but the bigger reason is that
-					// Errors indicate that something has gone dreadfully wrong, and we probably should
-					// not attempt to continue.
-				} finally {
-					LOGGER.debug("Hook: end {}({})", hookName, changedRef);
-				}
+		if (Boolean.getBoolean("bosk.hooks.callerThread")) {
+			runHookBody(hookName, hook, changedRef, rootForHook, diagnosticAttributes);
+			return;
+		}
+		FutureTask<Void> task = new FutureTask<>(new java.util.concurrent.Callable<Void>() {
+			@Override
+			public Void call() throws Exception {
+				runHookBody(hookName, hook, changedRef, rootForHook, diagnosticAttributes);
+				return null;
 			}
-		}, null);
+		});
 		// A fresh virtual thread keeps thread locals from the triggering thread
 		// out of user code. This is slightly tragic, because usually thread-local
 		// propagation works just the way we'd want it, but not always. Given the
@@ -501,6 +499,30 @@ final class HookRunner<R extends StateTreeNode> {
 			hookThread.interrupt();
 			awaitTermination(hookThread);
 			throw e;
+		}
+	}
+
+	private <S> void runHookBody(String hookName, BoskHook<S> hook, Reference<S> changedRef, R rootForHook, MapValue<String> diagnosticAttributes) throws InterruptedException {
+		// We use two nested try statements here so that the "finally" clause runs within the diagnostic scope
+		try (
+			var _ = setupMDC(bosk.name, bosk.instanceID);
+			var _ = bosk.context.withOnly(diagnosticAttributes)
+		) {
+			try (var _ = bosk.newReadSession(rootForHook)) {
+				LOGGER.debug("Hook: RUN {}({})", hookName, changedRef);
+				hook.onChanged(changedRef);
+			} catch (InterruptedException e) {
+				LOGGER.warn("Bosk hook \"{}\" was interrupted; proceeding", hookName, e);
+			} catch (RuntimeException e) {
+				LOGGER.error("Bosk hook \"{}\" terminated with an exception, which usually indicates a bug. State updates may have been lost", hookName, e);
+
+				// Note that we don't catch Error. The practical reason is to allow users to write
+				// unit tests that throw AssertionError from hooks, but the bigger reason is that
+				// Errors indicate that something has gone dreadfully wrong, and we probably should
+				// not attempt to continue.
+			} finally {
+				LOGGER.debug("Hook: end {}({})", hookName, changedRef);
+			}
 		}
 	}
 

@@ -42,6 +42,14 @@ final class MongoEnvironment implements AutoCloseable {
 		return new MongoEnvironment(container, clientSettings);
 	}
 
+	static MongoEnvironment external(String uri) {
+		MongoClientSettings clientSettings = MongoClientSettings.builder()
+			.applyConnectionString(new ConnectionString(uri))
+			.addCommandListener(CommandTimer.INSTANCE)
+			.build();
+		return new MongoEnvironment(null, clientSettings);
+	}
+
 	private MongoEnvironment(MongoDBContainer container, MongoClientSettings clientSettings) {
 		this.container = container;
 		this.clientSettings = clientSettings;
@@ -112,7 +120,9 @@ final class MongoEnvironment implements AutoCloseable {
 
 	@Override
 	public void close() {
-		container.stop();
+		if (container != null) {
+			container.stop();
+		}
 	}
 
 	private static final String MONGO_IMAGE = "mongo:9.0.4";

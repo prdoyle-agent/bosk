@@ -126,6 +126,9 @@ public final class LoadResultCsvWriter {
 	}
 
 	private static String csv(String value) {
+		if (value == null) {
+			return "";
+		}
 		if (value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")) {
 			return "\"" + value.replace("\"", "\"\"") + "\"";
 		} else {
