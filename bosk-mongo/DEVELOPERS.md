@@ -319,8 +319,14 @@ the next one, because that read began before the flush called, so its position
 can be behind the flush's writes. Every flush waiting when a read begins shares
 its position, and each then waits for that position on the barrier separately,
 with its own deadline. The barrier chooses which read serves a flush and the
-driver supplies the read, so the barrier stays independent of the format. An
-idle bosk holds no probe cursor, because each read opens and closes its own.
+driver supplies the read, so the barrier stays independent of the format.
+
+The backlog cursor outlives the read that opens it: the next read resumes where
+the previous one finished, so a round does not reopen it. It lives on the
+change-stream client, because the query client's operation timeout caps a
+change-stream cursor's lifetime. The arrival probe is created for each read and
+stays on the query client, since it lives for one round. A failed read discards
+the backlog cursor, and so does closing the driver.
 
 Flush's reads must come from the primary.
 Every write reaches the primary before it's acknowledged, so the primary is the

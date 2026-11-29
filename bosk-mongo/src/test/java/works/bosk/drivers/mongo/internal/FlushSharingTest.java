@@ -32,6 +32,7 @@ import works.bosk.junit.InjectorMethod;
 import works.bosk.logback.BoskLogFilter;
 import works.bosk.testing.drivers.state.TestEntity;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static works.bosk.testing.BoskTestUtils.boskName;
@@ -98,6 +99,26 @@ class FlushSharingTest extends AbstractMongoDriverTest {
 		assertTrue(probeGetMores.get() < threadCount / 2,
 			"Expected the burst to share its reads, but saw " + probeGetMores.get()
 				+ " probe getMores for " + threadCount + " flushes");
+	}
+
+	@Test
+	void laterFlushesReuseTheBacklogCursor() throws InvalidTypeException, IOException, InterruptedException {
+		Bosk<TestEntity> bosk = new Bosk<>(
+			boskName(),
+			TestEntity.class,
+			AbstractMongoDriverTest::initialState,
+			BoskConfig.<TestEntity>builder().driverFactory(driverFactory).build());
+
+		bosk.driver().flush();
+		int aggregatesAfterFirstFlush = probeAggregates.get();
+
+		for (int i = 0; i < 3; i++) {
+			bosk.driver().flush();
+		}
+
+		assertEquals(aggregatesAfterFirstFlush, probeAggregates.get(),
+			"Expected later flushes to reuse the backlog cursor, but saw "
+				+ probeAggregates.get() + " aggregates instead of " + aggregatesAfterFirstFlush);
 	}
 
 	@Override

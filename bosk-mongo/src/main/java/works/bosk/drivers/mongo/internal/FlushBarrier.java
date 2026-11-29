@@ -45,6 +45,8 @@ class FlushBarrier {
 	private Batch currentBatch = new Batch();
 	/** Whether a read is running on behalf of a batch. */
 	private boolean roundRunning;
+	/** The thread running the round in progress, or null when none is running. */
+	private @Nullable Thread readerThread;
 
 	FlushBarrier() {
 		LOGGER.debug("New flush barrier [{}]", identityHashCode(this));
@@ -125,6 +127,7 @@ class FlushBarrier {
 					throwIfClosed();
 					if (!roundRunning) {
 						roundRunning = true;
+						readerThread = Thread.currentThread();
 						currentBatch = new Batch();
 						reader = true;
 						break;
@@ -155,6 +158,7 @@ class FlushBarrier {
 			synchronized (this) {
 				batch.bound = position;
 				roundRunning = false;
+				readerThread = null;
 				notifyAll();
 			}
 			return position;
@@ -162,10 +166,18 @@ class FlushBarrier {
 			synchronized (this) {
 				batch.failed = true;
 				roundRunning = false;
+				readerThread = null;
 				notifyAll();
 			}
 			throw e;
 		}
+	}
+
+	/**
+	 * @return whether the current thread is the one running the round in progress
+	 */
+	synchronized boolean isReadingThread() {
+		return readerThread == Thread.currentThread();
 	}
 
 	/**

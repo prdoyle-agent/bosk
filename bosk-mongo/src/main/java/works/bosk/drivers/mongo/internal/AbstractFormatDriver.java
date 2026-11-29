@@ -2,6 +2,8 @@ package works.bosk.drivers.mongo.internal;
 
 import com.mongodb.MongoException;
 import com.mongodb.MongoInterruptedException;
+import com.mongodb.ReadPreference;
+import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import com.mongodb.client.model.changestream.UpdateDescription;
@@ -28,6 +30,7 @@ import works.bosk.MapValue;
 import works.bosk.Reference;
 import works.bosk.RootReference;
 import works.bosk.StateTreeNode;
+import works.bosk.drivers.mongo.exceptions.DisconnectedException;
 import works.bosk.drivers.mongo.internal.BsonFormatter.DocumentFields;
 import works.bosk.drivers.mongo.status.BsonComparator;
 import works.bosk.drivers.mongo.status.MongoStatus;
@@ -59,11 +62,21 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	final BoskContext context;
 	final Formatter formatter;
 	final SessionCollection collection;
+	final MongoCollection<BsonDocument> changeStreamCollection;
 	final BoskDriver downstream;
 	final Duration flushTimeout;
 	final Identifier epoch;
 
 	final FlushBarrier barrier;
+
+	/** Guards {@link #backlogCursor}, {@link #readThrough}, and {@link #closed}. */
+	private final Object cursorLock = new Object();
+	/** The backlog cursor, kept between reads, or null when there is none. */
+	private @Nullable MongoCursor<ChangeStreamDocument<BsonDocument>> backlogCursor;
+	/** The position {@link #backlogCursor} has read through, or null when there is no cursor. */
+	private @Nullable BsonTimestamp readThrough;
+	/** Whether {@link #close()} has run. */
+	private boolean closed;
 
 	final DocumentFieldTracker fieldTracker = new DocumentFieldTracker();
 
@@ -72,6 +85,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		BoskContext context,
 		Formatter formatter,
 		SessionCollection collection,
+		MongoCollection<BsonDocument> changeStreamCollection,
 		BoskDriver downstream,
 		Duration flushTimeout,
 		Identifier epoch
@@ -80,6 +94,9 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		this.context = context;
 		this.formatter = formatter;
 		this.collection = collection;
+		// The backlog cursor outlives the read that opens it, so it lives on the
+		// change-stream client, whose operation timeout allows that.
+		this.changeStreamCollection = changeStreamCollection.withReadPreference(ReadPreference.primary());
 		this.downstream = downstream;
 		this.flushTimeout = flushTimeout;
 		this.epoch = epoch;
@@ -507,56 +524,77 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * backlog probe bounds it when the stream goes quiet, and the arrival probe
 	 * when new events keep arriving.
 	 * <p>
-	 * The backlog probe starts at the barrier's position, so it covers any
-	 * update submitted before the flush that the {@code ChangeReceiver} has not
-	 * yet submitted downstream. Such an update is already in the oplog, and
-	 * committed: writes use {@link com.mongodb.WriteConcern#MAJORITY}, and the
-	 * primary's change stream has reached the same majority commit point that
-	 * the acknowledgement waited for. So an empty batch means no such update is
-	 * outstanding, and the position it had read through is a safe bound.
+	 * The backlog probe starts at the barrier's position on first use, so it
+	 * covers any update submitted before the flush that the {@code ChangeReceiver}
+	 * has not yet submitted downstream. Later reads resume where it finished.
+	 * Such an update is already in the oplog, and committed: writes use
+	 * {@link com.mongodb.WriteConcern#MAJORITY}, and the primary's change stream
+	 * has reached the same majority commit point that the acknowledgement waited
+	 * for. So an empty batch means no such update is outstanding, and the
+	 * position it had read through is a safe bound.
 	 * <p>
 	 * The arrival probe opens after the backlog probe has found something, so
 	 * any event it reports postdates this call; the later of the two positions
-	 * covers both. If the barrier's position has aged out of the oplog, the
-	 * backlog probe fails and the flush reloads instead of skipping events.
+	 * covers both. If the backlog position has aged out of the oplog, the probe
+	 * fails and the flush reloads instead of skipping events.
 	 * <p>
-	 * The probes use the query client rather than the change-stream client.
-	 * Every flush waits for {@code ChangeReceiver}, so a flood of flushes
-	 * competing with it for change-stream connections could mean we never catch
-	 * up. Slowing the pace of updates instead actually tends to help us catch
-	 * up.
+	 * The backlog cursor is kept between reads, so it lives on the change-stream
+	 * client: the query client's operation timeout caps a change-stream cursor's
+	 * lifetime. The arrival probe lives for one read, so it stays on the query
+	 * client and does not compete with {@code ChangeReceiver} for a connection
+	 * for long.
 	 *
 	 * @see <a href="https://www.mongodb.com/docs/manual/changeStreams/#event-notification">MongoDB change streams: Event Notification</a>
 	 */
 	private BsonTimestamp readCaughtUp(long deadlineNanos) throws FlushFailureException, InterruptedException {
-		BsonTimestamp position = barrier.awaitSubmitted(deadlineNanos);
-		checkDeadline(deadlineNanos);
-		try {
-			try (var backlogProbe = openBacklogCursor(position)) {
-				var first = backlogProbe.tryNext();
-				if (first == null) {
-					LOGGER.debug("Flush probe found nothing pending");
-					return position;
+		assert barrier.isReadingThread() : "Flush probe reads must run on the round's reader thread";
+		MongoCursor<ChangeStreamDocument<BsonDocument>> cursor;
+		BsonTimestamp position;
+		synchronized (cursorLock) {
+			throwIfClosed();
+			cursor = backlogCursor;
+			position = readThrough;
+		}
+		if (cursor == null) {
+			BsonTimestamp start = barrier.awaitSubmitted(deadlineNanos);
+			checkDeadline(deadlineNanos);
+			cursor = openBacklogCursor(start);
+			position = start;
+			synchronized (cursorLock) {
+				if (closed) {
+					cursor.close();
+					throw new DisconnectedException("Flush probe was closed while waiting");
 				}
+				backlogCursor = cursor;
+				readThrough = start;
+			}
+		}
+		MongoCursor<ChangeStreamDocument<BsonDocument>> backlogProbe = cursor;
+		BsonTimestamp bound = requireNonNull(position);
+		try {
+			var first = backlogProbe.tryNext();
+			if (first == null) {
+				LOGGER.debug("Flush probe found nothing pending");
+				return bound;
+			}
 
-				checkDeadline(deadlineNanos);
-				try (var arrivalProbe = openArrivalCursor()) {
-					position = latest(position, requireNonNull(first.getClusterTime()));
-					while (true) {
-						checkDeadline(deadlineNanos);
-						var arrival = arrivalProbe.tryNext();
-						if (arrival != null) {
-							return latest(position, requireNonNull(arrival.getClusterTime()));
-						}
-						while (backlogProbe.available() > 0) {
-							position = latest(position, requireNonNull(backlogProbe.next().getClusterTime()));
-						}
-						var event = backlogProbe.tryNext();
-						if (event == null) {
-							return position;
-						}
-						position = latest(position, requireNonNull(event.getClusterTime()));
+			checkDeadline(deadlineNanos);
+			bound = remember(bound, requireNonNull(first.getClusterTime()));
+			try (var arrivalProbe = openArrivalCursor()) {
+				while (true) {
+					checkDeadline(deadlineNanos);
+					var arrival = arrivalProbe.tryNext();
+					if (arrival != null) {
+						return latest(bound, requireNonNull(arrival.getClusterTime()));
 					}
+					while (backlogProbe.available() > 0) {
+						bound = remember(bound, requireNonNull(backlogProbe.next().getClusterTime()));
+					}
+					var event = backlogProbe.tryNext();
+					if (event == null) {
+						return bound;
+					}
+					bound = remember(bound, requireNonNull(event.getClusterTime()));
 				}
 			}
 		} catch (MongoInterruptedException e) {
@@ -564,11 +602,50 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			// rethrow as an interrupt, so doRetryableDriverOperation retries
 			// without disconnecting a healthy driver.
 			Thread.interrupted();
+			discardBacklogCursor();
 			InterruptedException exception = new InterruptedException("Interrupted while probing the change stream");
 			exception.initCause(e);
 			throw exception;
 		} catch (MongoException e) {
+			discardBacklogCursor();
 			throw new FlushFailureException("Flush probe failed", e);
+		} catch (FlushFailureException | RuntimeException | Error e) {
+			discardBacklogCursor();
+			throw e;
+		}
+	}
+
+	/**
+	 * Records the position the cursor has read through, under the lock that
+	 * {@link #close()} uses, and returns the later of the two.
+	 */
+	private BsonTimestamp remember(BsonTimestamp position, BsonTimestamp event) {
+		BsonTimestamp latest = latest(position, event);
+		synchronized (cursorLock) {
+			readThrough = latest;
+		}
+		return latest;
+	}
+
+	/**
+	 * Closes the backlog cursor and forgets where it had got to, so the next read
+	 * starts from the barrier's position.
+	 */
+	private void discardBacklogCursor() {
+		MongoCursor<ChangeStreamDocument<BsonDocument>> cursor;
+		synchronized (cursorLock) {
+			cursor = backlogCursor;
+			backlogCursor = null;
+			readThrough = null;
+		}
+		if (cursor != null) {
+			cursor.close();
+		}
+	}
+
+	private void throwIfClosed() {
+		if (closed) {
+			throw new DisconnectedException("Flush probe was closed while waiting");
 		}
 	}
 
@@ -580,7 +657,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * not change that.
 	 */
 	private MongoCursor<ChangeStreamDocument<BsonDocument>> openBacklogCursor(BsonTimestamp startPosition) {
-		return collection.fromPrimary().watch(List.of(
+		return changeStreamCollection.watch(List.of(
 				match(and(gt("clusterTime", startPosition), lastStateChangeFilter())),
 				project(include("clusterTime"))))
 			.startAtOperationTime(startPosition)
@@ -626,7 +703,14 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	@Override
 	public void close() {
 		LOGGER.debug("+ close()");
-		barrier.close();
+		try {
+			synchronized (cursorLock) {
+				closed = true;
+			}
+			discardBacklogCursor();
+		} finally {
+			barrier.close();
+		}
 	}
 
 	protected BsonDocument initialDocument(BsonValue initialState, BsonString documentId) {
