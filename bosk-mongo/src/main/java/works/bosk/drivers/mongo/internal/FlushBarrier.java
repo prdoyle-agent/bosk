@@ -25,6 +25,11 @@ import static java.util.Objects.requireNonNull;
  * one oplog, whose entries have distinct, increasing times. On a sharded
  * collection, cluster times no longer order all events, so {@code flush()} is
  * best-effort.
+ * <p>
+ * It also decides which read of the change stream produces the position a flush
+ * waits for. A flush that arrives while a read is in flight waits for the next
+ * one, so every flush waiting when a read begins shares its position. A flood of
+ * flushes therefore costs one read per round rather than one per flush.
  *
  * @see <a href="https://github.com/boskworks/bosk/issues/567">issue #567</a>
  */
@@ -36,6 +41,10 @@ class FlushBarrier {
 	private @Nullable BsonTimestamp submittedThrough;
 	private boolean closed;
 	private int waiterCount;
+	/** The batch that flush calls arriving now will wait for. */
+	private Batch currentBatch = new Batch();
+	/** Whether a read is running on behalf of a batch. */
+	private boolean roundRunning;
 
 	FlushBarrier() {
 		LOGGER.debug("New flush barrier [{}]", identityHashCode(this));
@@ -89,11 +98,82 @@ class FlushBarrier {
 	/**
 	 * Waits until the receiver has submitted every state write acknowledged
 	 * before the flush began.
+	 * <p>
+	 * One read of the change stream serves every flush that was waiting when it
+	 * began. A flush that arrives while a read is in flight waits for the next
+	 * one, because that read began before the flush called, so the position it
+	 * finds can be behind the flush's writes. Flushes that share a position then
+	 * wait for it separately, each with its own deadline.
 	 *
 	 * @param read reads the change stream until it can name a position
 	 */
 	void awaitCaughtUpTo(ProbeRead read, long deadlineNanos) throws InterruptedException, FlushFailureException {
-		awaitSubmittedThrough(read.read(deadlineNanos), deadlineNanos);
+		awaitSubmittedThrough(catchUpBound(read, deadlineNanos), deadlineNanos);
+	}
+
+	/**
+	 * Returns a position this flush can wait for, using a read shared with the
+	 * other flushes that were waiting when it began.
+	 */
+	private BsonTimestamp catchUpBound(ProbeRead read, long deadlineNanos) throws InterruptedException, FlushFailureException {
+		while (true) {
+			Batch batch;
+			boolean reader = false;
+			synchronized (this) {
+				batch = currentBatch;
+				while (batch.bound == null && !batch.failed) {
+					throwIfClosed();
+					if (!roundRunning) {
+						roundRunning = true;
+						currentBatch = new Batch();
+						reader = true;
+						break;
+					} else {
+						awaitUntil(deadlineNanos, "a flush probe round");
+					}
+				}
+			}
+			if (reader) {
+				return runRound(read, batch, deadlineNanos);
+			} else if (batch.failed) {
+				LOGGER.debug("Flush probe round failed; joining the next one [{}]", identityHashCode(this));
+			} else {
+				return requireNonNull(batch.bound);
+			}
+		}
+	}
+
+	/**
+	 * Runs one read for a batch and publishes its result.
+	 * <p>
+	 * A failure goes only to the caller that ran the read. The batch's waiters
+	 * are released to join the next one.
+	 */
+	private BsonTimestamp runRound(ProbeRead read, Batch batch, long deadlineNanos) throws InterruptedException, FlushFailureException {
+		try {
+			BsonTimestamp position = read.read(deadlineNanos);
+			synchronized (this) {
+				batch.bound = position;
+				roundRunning = false;
+				notifyAll();
+			}
+			return position;
+		} catch (FlushFailureException | InterruptedException | RuntimeException | Error e) {
+			synchronized (this) {
+				batch.failed = true;
+				roundRunning = false;
+				notifyAll();
+			}
+			throw e;
+		}
+	}
+
+	/**
+	 * The result of one read, published to the flushes waiting for it.
+	 */
+	private static final class Batch {
+		private @Nullable BsonTimestamp bound;
+		private boolean failed;
 	}
 
 	/**
