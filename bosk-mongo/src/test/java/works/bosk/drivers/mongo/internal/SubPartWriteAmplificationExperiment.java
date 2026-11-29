@@ -61,10 +61,16 @@ import static works.bosk.testing.BoskTestUtils.boskName;
 public class SubPartWriteAmplificationExperiment extends AbstractMongoDriverTest {
 	@InjectorMethod
 	static Stream<ParameterSet> parameterSets() {
+		String driver = System.getenv().getOrDefault("EXPERIMENT_DRIVER", "pando-subparts");
+		var format = switch (driver) {
+			case "sequoia" -> works.bosk.drivers.mongo.MongoDriverSettings.DatabaseFormat.SEQUOIA;
+			case "pando-nosubparts" -> PandoFormat.withGraftPoints("/catalog");
+			default -> PandoFormat.withGraftPoints("/catalog", "/catalog/-x-/catalog");
+		};
 		return Stream.of(new ParameterSet(
 			"SubPartWriteAmplificationExperiment",
 			MongoDriverSettings.builder()
-				.preferredDatabaseFormat(PandoFormat.withGraftPoints("/catalog", "/catalog/-x-/catalog"))
+				.preferredDatabaseFormat(format)
 				.timescaleMS(LONG_TIMESCALE)
 				.database("SubPartWriteAmplificationExperiment")));
 	}
@@ -160,10 +166,10 @@ public class SubPartWriteAmplificationExperiment extends AbstractMongoDriverTest
 			assertEquals(0, failures.get(),
 				"Updates should not fail: " + firstFailure.get());
 
-			System.out.printf("AMPLIFICATION mode=%s parts=%d threads=%d "
+			System.out.printf("AMPLIFICATION driver=%s mode=%s parts=%d threads=%d "
 					+ "trimmedMeanUpdatesPerSec=%.1f trimmedMeanWritesPerUpdate=%.1f trimmedMeanWritesPerSec=%.1f "
 					+ "rates=[%s] writesPerUpdate=[%s] writesPerSec=[%s] warmupMs=%d measureMs=%d%n",
-				mode, partCount, experimentThreads,
+				System.getenv().getOrDefault("EXPERIMENT_DRIVER", "pando-subparts"), mode, partCount, experimentThreads,
 				trimmedMean(ratesPerRep), trimmedMean(writesPerUpdatePerRep), trimmedMean(writesPerSecPerRep),
 				format(ratesPerRep), format(writesPerUpdatePerRep), format(writesPerSecPerRep),
 				warmupMs, measureMs);

@@ -20,3 +20,5 @@ include 'bosk-testing'
 include 'boson'
 include 'example-hello'
 include 'lib-testing'
+
+include 'load-testing'

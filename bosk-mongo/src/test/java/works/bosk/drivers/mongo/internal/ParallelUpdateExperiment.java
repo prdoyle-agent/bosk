@@ -65,10 +65,16 @@ import static works.bosk.testing.BoskTestUtils.boskName;
 public class ParallelUpdateExperiment extends AbstractMongoDriverTest {
 	@InjectorMethod
 	static Stream<ParameterSet> parameterSets() {
+		String driver = System.getenv().getOrDefault("EXPERIMENT_DRIVER", "pando-grafted");
+		var format = switch (driver) {
+			case "sequoia" -> works.bosk.drivers.mongo.MongoDriverSettings.DatabaseFormat.SEQUOIA;
+			case "pando-onebig" -> PandoFormat.oneBigDocument();
+			default -> PandoFormat.withGraftPoints("/catalog");
+		};
 		return Stream.of(new ParameterSet(
 			"ParallelUpdateExperiment",
 			MongoDriverSettings.builder()
-				.preferredDatabaseFormat(PandoFormat.withGraftPoints("/catalog"))
+				.preferredDatabaseFormat(format)
 				.timescaleMS(LONG_TIMESCALE)
 				.database("ParallelUpdateExperiment")));
 	}
@@ -77,6 +83,7 @@ public class ParallelUpdateExperiment extends AbstractMongoDriverTest {
 	@EnabledIfEnvironmentVariable(named = "EXPERIMENT_THREADS", matches = ".+")
 	void experiment() throws Exception {
 		experimentThreads = Integer.parseInt(System.getenv("EXPERIMENT_THREADS"));
+		catalogSize = Integer.parseInt(System.getenv().getOrDefault("EXPERIMENT_CATALOG_SIZE", Integer.toString(experimentThreads)));
 		String mode = System.getenv().getOrDefault("EXPERIMENT_MODE", "field");
 		warmupMs = Integer.parseInt(System.getenv().getOrDefault("EXPERIMENT_WARMUP_MS", "30000"));
 		measureMs = Integer.parseInt(System.getenv().getOrDefault("EXPERIMENT_MEASURE_MS", "2000"));
@@ -176,9 +183,11 @@ public class ParallelUpdateExperiment extends AbstractMongoDriverTest {
 					bestRep = rep;
 				}
 			}
-			System.out.printf("EXPERIMENT mode=%s threads=%d medianUpdatesPerSec=%.1f medianWritesPerUpdate=%.3f fastestUpdatesPerSec=%.1f fastestWritesPerUpdate=%.3f rates=[%s] writeRatios=[%s] distinctDocs=%d warmupMs=%d measureMs=%d%n",
+			System.out.printf("EXPERIMENT driver=%s mode=%s threads=%d catalog=%d medianUpdatesPerSec=%.1f medianWritesPerUpdate=%.3f fastestUpdatesPerSec=%.1f fastestWritesPerUpdate=%.3f rates=[%s] writeRatios=[%s] distinctDocs=%d warmupMs=%d measureMs=%d%n",
+				System.getenv().getOrDefault("EXPERIMENT_DRIVER", "pando-grafted"),
 				mode,
 				experimentThreads,
+				catalogSize,
 				median(ratesPerRep), median(writeRatiosPerRep),
 				ratesPerRep[bestRep], writeRatiosPerRep[bestRep],
 				format(ratesPerRep), format(writeRatiosPerRep),
@@ -211,7 +220,7 @@ public class ParallelUpdateExperiment extends AbstractMongoDriverTest {
 	private TestEntity manyEntryInitialState(Bosk<TestEntity> bosk) throws works.bosk.exceptions.InvalidTypeException {
 		Refs refs = bosk.buildReferences(Refs.class);
 		Catalog<TestEntity> catalog = Catalog.empty();
-		for (int i = 0; i < experimentThreads; i++) {
+		for (int i = 0; i < catalogSize; i++) {
 			Identifier id = Identifier.from("e" + i);
 			catalog = catalog.with(TestEntity.empty(id, refs.childCatalog(id)));
 		}
@@ -219,6 +228,7 @@ public class ParallelUpdateExperiment extends AbstractMongoDriverTest {
 	}
 
 	private int experimentThreads;
+	private int catalogSize;
 	private int warmupMs;
 	private int measureMs;
 	private int reps;
