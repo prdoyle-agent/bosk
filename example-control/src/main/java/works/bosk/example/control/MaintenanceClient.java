@@ -23,8 +23,8 @@ public final class MaintenanceClient implements ExternalSystem {
 	}
 
 	@Override
-	public VersionedValue get(Identifier resourceId) throws IOException {
-		MaintenanceApi.Response response = api.get(path(resourceId), true);
+	public VersionedValue get(Identifier resourceId, boolean fresh) throws IOException {
+		MaintenanceApi.Response response = api.get(path(resourceId), fresh);
 		if (response.status() != 200) {
 			throw new IOException("GET " + path(resourceId) + " returned " + response.status());
 		}

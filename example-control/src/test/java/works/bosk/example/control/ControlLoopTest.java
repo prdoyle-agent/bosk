@@ -1,6 +1,7 @@
 package works.bosk.example.control;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -182,6 +183,37 @@ class ControlLoopTest {
 	}
 
 	@Test
+	void thirdAttemptUsesFreshRead() throws InvalidTypeException {
+		Identifier controllerId = from("solo");
+		Bosk<ControllerState> bosk = new Bosk<>(
+			"solo-controller",
+			ControllerState.class,
+			_ -> new ControllerState(
+				Catalog.of(new DesiredEntry(RESOURCE_1, "v1", Revisions.of(1))),
+				Catalog.of(new Member(controllerId, 0))
+			),
+			BoskConfig.simple()
+		);
+		RecordingExternalSystem external = new RecordingExternalSystem();
+		Controller controller = new Controller(
+			bosk,
+			external,
+			controllerId,
+			new FallbackSchedule(BASE_WINDOW_MILLIS, MAX_WINDOW_MILLIS),
+			() -> 0,
+			MEMBER_TTL_MILLIS
+		);
+
+		for (int i = 0; i < 3; i++) {
+			controller.enqueue(RESOURCE_1);
+			controller.drain();
+		}
+
+		assertEquals(List.of(false, false, true), external.freshFlags);
+		assertEquals(3, external.putCalls);
+	}
+
+	@Test
 	void fallbackScheduleRotatesCandidatesAndBacksOff() {
 		FallbackSchedule schedule = new FallbackSchedule(900, 3600);
 		Identifier resource = from("r1");
@@ -289,5 +321,22 @@ class ControlLoopTest {
 		FallbackSchedule schedule,
 		ControllerCluster cluster
 	) {
+	}
+
+	private static final class RecordingExternalSystem implements ExternalSystem {
+		final List<Boolean> freshFlags = new ArrayList<>();
+		int putCalls;
+
+		@Override
+		public VersionedValue get(Identifier resourceId, boolean fresh) {
+			freshFlags.add(fresh);
+			return new VersionedValue("initial", Revisions.of(0));
+		}
+
+		@Override
+		public boolean put(Identifier resourceId, Identifier expectedRevision, VersionedValue newValue) {
+			putCalls++;
+			return false;
+		}
 	}
 }

@@ -3,10 +3,12 @@ package works.bosk.example.control;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 import works.bosk.Bosk;
 import works.bosk.CatalogReference;
@@ -39,6 +41,7 @@ public final class Controller {
 	private final LongSupplier clockMillis;
 	private final long memberTtlMillis;
 	private final WorkQueue workQueue = new WorkQueue();
+	private final Map<Identifier, AtomicInteger> failedAttempts = new ConcurrentHashMap<>();
 
 	public interface Refs {
 		@ReferencePath("/desired")
@@ -140,21 +143,42 @@ public final class Controller {
 	}
 
 	private void reconcile(DesiredEntry desired) {
+		boolean freshRead = failureCount(desired.id()) >= FRESH_READ_AFTER_FAILURES;
 		VersionedValue current;
 		try {
-			current = external.get(desired.id());
+			current = external.get(desired.id(), freshRead);
 		} catch (IOException e) {
 			// A failed observation is not evidence that a write is needed.
+			recordFailure(desired.id());
 			return;
 		}
 		if (Revisions.compare(current.revision(), desired.revision()) >= 0) {
+			clearFailures(desired.id());
 			return;
 		}
 		try {
-			external.put(desired.id(), current.revision(), new VersionedValue(desired.value(), desired.revision()));
+			if (external.put(desired.id(), current.revision(), new VersionedValue(desired.value(), desired.revision()))) {
+				clearFailures(desired.id());
+			} else {
+				recordFailure(desired.id());
+			}
 		} catch (IOException e) {
 			// The next fast pass or sweep will retry.
+			recordFailure(desired.id());
 		}
+	}
+
+	private int failureCount(Identifier resourceId) {
+		AtomicInteger counter = failedAttempts.get(resourceId);
+		return counter == null ? 0 : counter.get();
+	}
+
+	private void recordFailure(Identifier resourceId) {
+		failedAttempts.computeIfAbsent(resourceId, _ -> new AtomicInteger()).incrementAndGet();
+	}
+
+	private void clearFailures(Identifier resourceId) {
+		failedAttempts.remove(resourceId);
 	}
 
 	private List<Identifier> liveMembers() {
@@ -164,6 +188,12 @@ public final class Controller {
 			.map(Member::id)
 			.toList();
 	}
+
+	/**
+	 * After this many failed attempts, the next read is a get-with-flush. Two plain attempts keep
+	 * normal operation flush-free; the third escapes a persistently stale read view.
+	 */
+	private static final int FRESH_READ_AFTER_FAILURES = 2;
 
 	private static final class WorkQueue {
 		private final Queue<Identifier> queue = new ConcurrentLinkedQueue<>();

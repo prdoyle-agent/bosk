@@ -61,14 +61,14 @@ public final class FaultPlan {
 	public ExternalSystem forCaller(Identifier caller) {
 		return new ExternalSystem() {
 			@Override
-			public VersionedValue get(Identifier resourceId) throws IOException {
+			public VersionedValue get(Identifier resourceId, boolean fresh) throws IOException {
 				if (unreachableCallers.contains(caller)) {
 					throw new IOException("Controller " + caller + " cannot reach the external service");
 				}
 				if (consume(getFailures, resourceId)) {
 					throw new IOException("Injected GET failure for " + resourceId);
 				}
-				return delegate.get(resourceId);
+				return delegate.get(resourceId, fresh);
 			}
 
 			@Override

@@ -8,7 +8,19 @@ import works.bosk.Identifier;
  * an idempotent conditional replacement.
  */
 public interface ExternalSystem {
-	VersionedValue get(Identifier resourceId) throws IOException;
+	/**
+	 * Reads the resource using a plain, possibly lagging read.
+	 */
+	default VersionedValue get(Identifier resourceId) throws IOException {
+		return get(resourceId, false);
+	}
+
+	/**
+	 * Reads the resource.
+	 *
+	 * @param fresh whether the read must be preceded by a flush on the serving replica
+	 */
+	VersionedValue get(Identifier resourceId, boolean fresh) throws IOException;
 
 	/**
 	 * Attempts to replace the resource's value if it is still at {@code expectedRevision}.
