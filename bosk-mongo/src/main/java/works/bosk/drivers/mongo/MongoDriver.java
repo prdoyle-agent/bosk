@@ -18,6 +18,16 @@ import works.bosk.exceptions.NoReadSessionException;
  * with all bosks sharing the same state and receiving updates from each other.
  * <p>
  *
+ * Updates are durable. The {@code submit*} methods return only after MongoDB has acknowledged the
+ * write under the driver's majority write concern; if the write fails, they throw rather than
+ * returning. {@link BoskDriver#flush()} is about waiting for this process to apply prior updates
+ * locally, not about durability: an acknowledged update is already durable.
+ * <p>
+ *
+ * A conditional update whose precondition fails is a no-op. Its submit method still returns
+ * normally, so a caller that needs the outcome must read the node again.
+ * <p>
+ *
  * For convenience, if the database does not exist at the time of initialization,
  * this driver will create it and populate it with the state returned by calling
  * {@link BoskDriver#initialState} on the downstream driver.
