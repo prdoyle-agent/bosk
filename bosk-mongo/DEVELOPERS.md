@@ -338,6 +338,13 @@ if that is newer. A burst of flushes therefore reads each event once, rather
 than each read starting over from a receiver that has not caught up yet. The
 barrier remembers the last frontier a read reported for that purpose.
 
+A flush that fails, for example because the primary stepped down or the receiver
+had to reconnect, goes through the driver's usual retry: the driver disconnects,
+waits for a new format driver to be published, and runs the flush once more.
+A step-down therefore usually reaches the caller as a slow flush rather than an
+exception; only a second failure is reported, as `RetryableFlushException` when
+the cause is retryable.
+
 Flush's reads must come from the primary.
 Every write reaches the primary before it's acknowledged, so the primary is the
 only node guaranteed to reflect them all; a secondary can trail writes the client
