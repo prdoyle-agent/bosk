@@ -306,6 +306,9 @@ frontier. Sequoia advances it for each root-document state event it processes.
 the collection has not been rewritten, then captures the frontier and probes the
 change stream for state writes at or after it, waiting for the receiver to
 submit every `writeId` the probe finds at the target time.
+Those reads are part of the flush's single deadline, and each carries a
+`maxTimeMS` for the time that remains, so a slow database cannot spend the whole
+budget before the probe and the barrier wait start.
 Those reads make a flush fail and reload when it can no longer follow the
 collection: another format has a different epoch, and a root deleted without
 replacement is missing. A same-format refurbish keeps the epoch and rewrites the

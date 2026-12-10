@@ -23,6 +23,7 @@ import com.mongodb.client.result.DeleteResult;
 import com.mongodb.client.result.InsertOneResult;
 import com.mongodb.client.result.UpdateResult;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import lombok.RequiredArgsConstructor;
 import org.bson.BsonArray;
@@ -546,6 +547,16 @@ class SessionCollection {
 		public FindBuilder projection(Bson projection) {
 			this.downstream = downstream.projection(projection);
 			this.options = options.withProjection(projection);
+			return this;
+		}
+
+		/**
+		 * Bounds the server's time for this query. This is not part of
+		 * {@link ReadOptions} because it constrains when the query answers
+		 * rather than which documents it selects.
+		 */
+		public FindBuilder maxTime(long maxTime, TimeUnit timeUnit) {
+			this.downstream = downstream.maxTime(maxTime, timeUnit);
 			return this;
 		}
 

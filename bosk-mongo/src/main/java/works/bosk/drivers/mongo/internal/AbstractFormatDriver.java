@@ -48,6 +48,7 @@ import static com.mongodb.client.model.changestream.OperationType.REPLACE;
 import static java.util.Collections.newSetFromMap;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.bson.BsonBoolean.FALSE;
 import static org.bson.BsonBoolean.TRUE;
 import static works.bosk.ReferenceUtils.isTaggedUnionCase;
@@ -469,11 +470,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		// missing, so fail and reload instead of waiting for writes we never see.
 		// A same-format refurbish keeps the epoch; the receiver's reload catches it.
 		collection.requireNoTransaction();
-		requireExpectedEpoch();
-		// A single absolute deadline for the whole attempt: the probe and the
-		// barrier wait stop at the same instant, so their combined time cannot
-		// exceed flushTimeout.
+		// A single absolute deadline for the whole attempt: the epoch reads, the
+		// probe, and the barrier wait stop at the same instant, so their combined
+		// time cannot exceed flushTimeout.
 		long flushDeadline = System.nanoTime() + flushTimeout.toNanos();
+		requireExpectedEpoch(flushDeadline);
 		barrier.awaitCaughtUpTo(this::readCaughtUp, flushDeadline);
 		LOGGER.debug("| Flush downstream");
 		downstream.flush();
@@ -488,15 +489,22 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * makes the receiver reload; its writes are state writes, so a flush waits
 	 * for them in any case.
 	 * The root check covers a root deleted without replacing the collection.
+	 * <p>
+	 * Both reads are bounded by the flush's deadline, so a slow database cannot
+	 * spend the whole budget here and leave none for the probe and the barrier
+	 * wait.
 	 *
 	 * @throws FlushFailureException if the manifest or root is missing,
-	 * unreadable, or carries another epoch
+	 * unreadable, or carries another epoch, or if the deadline passes
 	 */
-	private void requireExpectedEpoch() throws FlushFailureException {
+	private void requireExpectedEpoch(long deadlineNanos) throws FlushFailureException {
+		checkDeadline(deadlineNanos);
 		BsonDocument manifestDocument = collection
 			.findLatest(new BsonDocument("_id", MANIFEST_ID))
+			.maxTime(remainingMillis(deadlineNanos), MILLISECONDS)
 			.limit(1)
 			.first();
+		checkDeadline(deadlineNanos);
 		if (manifestDocument == null) {
 			throw new FlushFailureException("Manifest document is missing; reloading");
 		}
@@ -511,9 +519,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		}
 		BsonDocument rootDocument = collection
 			.findLatest(rootDocumentsFilter())
+			.maxTime(remainingMillis(deadlineNanos), MILLISECONDS)
 			.projection(fields(include(DocumentFields.epoch.name())))
 			.limit(1)
 			.first();
+		checkDeadline(deadlineNanos);
 		if (rootDocument == null) {
 			throw new FlushFailureException("Root document is missing; reloading");
 		}
@@ -766,8 +776,16 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 
 	private static void checkDeadline(long deadlineNanos) throws FlushTimeoutException {
 		if (System.nanoTime() - deadlineNanos >= 0) {
-			throw new FlushTimeoutException("Timed out probing the change stream");
+			throw new FlushTimeoutException("Timed out during flush");
 		}
+	}
+
+	/**
+	 * The time left before the deadline, at least one millisecond, for a read
+	 * that must not outlast it.
+	 */
+	private static long remainingMillis(long deadlineNanos) {
+		return Math.max(1, MILLISECONDS.convert(deadlineNanos - System.nanoTime(), NANOSECONDS));
 	}
 
 	/**
