@@ -338,9 +338,14 @@ if that is newer. A burst of flushes therefore reads each event once, rather
 than each read starting over from a receiver that has not caught up yet. The
 barrier remembers the last frontier a read reported for that purpose.
 
-A flush that fails, for example because the primary stepped down or the receiver
-had to reconnect, goes through the driver's usual retry: the driver disconnects,
-waits for a new format driver to be published, and runs the flush once more.
+A flush that fails, for example because the primary stepped down, is tried once
+more. A database failure does not disconnect the driver: MongoDB has already
+retried the failed read once, and the receiver manages its own connection, so
+the flush simply runs again, waiting for a new format driver if the receiver is
+reloading. A timeout is different: it means the receiver is not keeping up, so
+the driver disconnects and reloads before trying again. So is a flush that finds
+the format has changed, because then the receiver must reload before the state
+can be trusted.
 A step-down therefore usually reaches the caller as a slow flush rather than an
 exception; only a second failure is reported, as `RetryableFlushException` when
 the cause is retryable.

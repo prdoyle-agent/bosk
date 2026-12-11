@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import org.bson.BsonDocument;
 import org.bson.BsonString;
@@ -569,9 +570,18 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	@Override
 	public void flush() throws IOException, InterruptedException {
 		try {
-			this.<InterruptedException, IOException>doRetryableDriverOperation(() -> {
-				currentFormatDriver().flush();
-			}, "flush");
+			this.<InterruptedException, IOException>doRetryableDriverOperation(
+				() -> currentFormatDriver().flush(),
+				// A failed database read doesn't mean the receiver's change
+				// stream is broken. MongoDB already retried the read once, and
+				// the receiver handles its own reconnection, so try the flush
+				// again without tearing anything down. A timeout, by contrast,
+				// means the receiver isn't keeping up, and any other exception
+				// suggests a bug; both warrant the reload.
+				e -> e instanceof FlushTimeoutException
+					|| e instanceof FormatChangedDuringFlushException
+					|| (!(e instanceof FlushFailureException) && !(e instanceof MongoException)),
+				"flush");
 		} catch (IOException e) {
 			throw classifyFlushFailure(e, reinitializationTimeout);
 		} catch (RuntimeException e) {
@@ -959,8 +969,12 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		doRetryableDriverOperation(ignored -> () -> operation.run(), description, args);
 	}
 
-	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(RetryableOperation<X,Y> operation, String description, Object... args) throws X,Y {
-		doRetryableDriverOperation(ignored -> operation, description, args);
+	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(RetryableOperation<X,Y> operation, Predicate<Exception> disconnectOnFailure, String description, Object... args) throws X,Y {
+		doRetryableDriverOperation(ignored -> operation, disconnectOnFailure, description, args);
+	}
+
+	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(Function<FormatDriver<R>, RetryableOperation<X,Y>> operationFactory, String description, Object... args) throws X,Y {
+		doRetryableDriverOperation(operationFactory, _ -> true, description, args);
 	}
 
 	/**
@@ -971,8 +985,14 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	 * receives the format driver that was current when the operation started,
 	 * so a failure in this operation doesn't tear down a replacement driver and
 	 * force an unnecessary reconnect cycle.
+	 * <p>
+	 * The operation also decides which failures mean the receiver can no longer
+	 * be trusted: those disconnect, wait for a new format driver, and retry,
+	 * while the rest just retry the operation. An update always takes the
+	 * cautious path; a flush, whose reads say nothing about the receiver, can
+	 * retry a database failure without forcing a reload.
 	 */
-	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(Function<FormatDriver<R>, RetryableOperation<X,Y>> operationFactory, String description, Object... args) throws X,Y {
+	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(Function<FormatDriver<R>, RetryableOperation<X,Y>> operationFactory, Predicate<Exception> disconnectOnFailure, String description, Object... args) throws X,Y {
 		try (var _ = beginDriverOperation(description, args)) {
 			FormatDriver<R> driverInUse = currentDrivers().formatDriver();
 			RetryableOperation<X,Y> operation = operationFactory.apply(driverInUse);
@@ -999,10 +1019,13 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 					Thread.interrupted();
 					LOGGER.debug("Interrupted during driver operation; will retry without disconnecting", e);
 					waitAndRetry(operation, description, args);
-				} else {
+				} else if (disconnectOnFailure.test(e)) {
 					LOGGER.debug("Unexpected exception; will disconnect and retry operation", e);
 					logTimeoutDiagnostics(description, e);
 					setDisconnectedDriver(e, driverInUse);
+					waitAndRetry(operation, description, args);
+				} else {
+					LOGGER.debug("Database operation failed; will retry without disconnecting", e);
 					waitAndRetry(operation, description, args);
 				}
 			} finally {
