@@ -569,9 +569,9 @@ so concurrent test runs and leftover containers do not collide. Those tests take
 the `@MultiNodeMongo` resource lock, because an election or a changed member
 affects every client of the deployment.
 
-MongoDB omits delayed members from `hello`, so a replica-set client cannot
-select one by read preference. The delayed member is reachable only by
-connecting directly to its port, and no test does that yet.
+The delayed member is hidden, as MongoDB requires, so it is omitted from
+`hello` and a replica-set client cannot select one by read preference. It is
+reachable only by connecting directly to its port, and no test does that yet.
 
 #### Logging guidelines
 

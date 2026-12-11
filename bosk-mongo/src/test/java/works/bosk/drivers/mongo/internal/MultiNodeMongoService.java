@@ -28,10 +28,11 @@ import static java.util.concurrent.TimeUnit.SECONDS;
  * A three-member MongoDB replica set for tests that need more than one node.
  * <p>
  * Two members are ordinary voting members, so a primary can step down and be
- * replaced. The third is a delayed replica with {@code secondaryDelaySecs = 5}
- * and priority 0. MongoDB omits delayed members from {@code hello}, so no
- * replica-set client can select one; a test that wants it must connect
- * directly. It still votes.
+ * replaced. The third is a delayed replica: {@code secondaryDelaySecs = 5},
+ * priority 0, and hidden, which is how MongoDB requires a delayed member to be
+ * configured. A hidden member is omitted from {@code hello}, so no replica-set
+ * client can select one; a test that wants it must connect directly. It still
+ * votes.
  * <p>
  * All three {@code mongod} processes run in one container, each on its own
  * port, and every member advertises {@code 127.0.0.1:<port>}. The test picks
@@ -46,11 +47,6 @@ import static java.util.concurrent.TimeUnit.SECONDS;
  * resource lock.
  */
 class MultiNodeMongoService implements MongoTestService {
-	/**
-	 * An ordinary electable secondary, which a read preference can select.
-	 */
-	static final int SECONDARY_MEMBER = 1;
-
 	/**
 	 * The index of the delayed replica. A replica-set client cannot select it;
 	 * see the class javadoc.
@@ -109,6 +105,20 @@ class MultiNodeMongoService implements MongoTestService {
 
 	ServerAddress memberAddress(int member) {
 		return MEMBER_ADDRESSES.get(member);
+	}
+
+	/**
+	 * A member a read preference can select as a secondary: neither the current
+	 * primary nor the hidden delayed replica.
+	 */
+	int secondaryMember() {
+		ServerAddress primary = primaryAddress();
+		for (int member = 0; member < MEMBER_COUNT; member++) {
+			if (member != DELAYED_MEMBER && !memberAddress(member).equals(primary)) {
+				return member;
+			}
+		}
+		throw new IllegalStateException("No selectable secondary; primary is " + primary);
 	}
 
 	/**
@@ -311,7 +321,8 @@ class MultiNodeMongoService implements MongoTestService {
 				.append("priority", member == DELAYED_MEMBER ? 0 : 1)
 				.append("tags", tagOf(member));
 			if (member == DELAYED_MEMBER) {
-				description.append("secondaryDelaySecs", DELAY_SECONDS);
+				description.append("secondaryDelaySecs", DELAY_SECONDS)
+					.append("hidden", true);
 			}
 			members.add(description);
 		}

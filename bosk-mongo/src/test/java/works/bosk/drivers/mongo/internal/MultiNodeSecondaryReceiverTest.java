@@ -40,7 +40,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static works.bosk.drivers.mongo.internal.MultiNodeMongoService.MEMBER_TAG;
-import static works.bosk.drivers.mongo.internal.MultiNodeMongoService.SECONDARY_MEMBER;
 import static works.bosk.testing.BoskTestUtils.boskName;
 
 /**
@@ -59,6 +58,7 @@ import static works.bosk.testing.BoskTestUtils.boskName;
 @ReplayLogsOnFailure
 class MultiNodeSecondaryReceiverTest extends AbstractMultiNodeMongoDriverTest {
 	private final AtomicReference<ServerAddress> receiverAddress = new AtomicReference<>();
+	private int secondaryMember;
 	private final AtomicBoolean holdEvents = new AtomicBoolean();
 	private final CountDownLatch eventHeld = new CountDownLatch(1);
 	private final CountDownLatch releaseEvent = new CountDownLatch(1);
@@ -95,7 +95,7 @@ class MultiNodeSecondaryReceiverTest extends AbstractMultiNodeMongoDriverTest {
 		ListingReference<TestEntity> listing = refs.listing();
 		Listing<TestEntity> expected = Listing.of(refs.catalog(), AbstractMongoDriverTest.entity123, AbstractMongoDriverTest.entity124);
 
-		assertEquals(multiNodeService.memberAddress(SECONDARY_MEMBER), receiverAddress.get(),
+		assertEquals(multiNodeService.memberAddress(secondaryMember), receiverAddress.get(),
 			"The receiver must follow the secondary");
 		flushUntilSuccess(bosk, INITIAL_FLUSH_BUDGET_MS);
 
@@ -127,6 +127,7 @@ class MultiNodeSecondaryReceiverTest extends AbstractMultiNodeMongoDriverTest {
 
 	@Override
 	protected <E extends Entity> DriverFactory<E> createDriverFactory(BoskLogFilter.LogController logController, TestInfo testInfo) {
+		secondaryMember = multiNodeService.secondaryMember();
 		CommandListener recorder = new CommandListener() {
 			@Override
 			public void commandStarted(CommandStartedEvent event) {
@@ -142,7 +143,7 @@ class MultiNodeSecondaryReceiverTest extends AbstractMultiNodeMongoDriverTest {
 		MongoClientSettings clientSettings = MongoClientSettings
 			.builder(service().clientSettings(testInfo))
 			.readPreference(ReadPreference.secondary(List.of(
-				new TagSet(List.of(new Tag(MEMBER_TAG, String.valueOf(SECONDARY_MEMBER)))))))
+				new TagSet(List.of(new Tag(MEMBER_TAG, String.valueOf(secondaryMember)))))))
 			.addCommandListener(recorder)
 			.build();
 		DriverFactory<E> mongoDriverFactory = (boskInfo, downstream) -> {
