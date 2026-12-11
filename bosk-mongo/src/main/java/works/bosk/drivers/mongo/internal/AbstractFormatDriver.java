@@ -610,7 +610,14 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			exception.initCause(e);
 			throw exception;
 		} catch (MongoException e) {
-			throw new FlushFailureException("Flush probe failed", e);
+			if (e.getCode() == CHANGE_STREAM_HISTORY_LOST) {
+				// The probe's start has aged out of the oplog, so no retry
+				// against the same barrier can succeed; a reload moves the
+				// frontier forward.
+				throw new OplogHistoryLostException("The oplog no longer contains the flush's starting point; reloading", e);
+			} else {
+				throw new FlushFailureException("Flush probe failed", e);
+			}
 		}
 	}
 
@@ -765,11 +772,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * it reports only writes that happened after it opened. That is what makes an
 	 * arrival a safe bound: the write it reports happened after the flush began,
 	 * so its frontier is later than every update acknowledged before the flush.
-	 * <p>
-	 * The cursor is on the primary, which is what makes that true. A secondary's
-	 * operation time can be behind writes acknowledged before the flush, so its
-	 * first arrival could be an earlier write, and returning it would let the
-	 * flush wait for less than it must.
 	 */
 	private MongoCursor<ChangeStreamDocument<BsonDocument>> openArrivalCursor() {
 		return collection.fromPrimary().watch(List.of(
@@ -799,6 +801,12 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * for 1ms instead.
 	 */
 	private static final long MIN_WAIT_MS = 1;
+
+	/**
+	 * MongoDB's error code for a change stream whose resume point has aged out
+	 * of the oplog.
+	 */
+	private static final int CHANGE_STREAM_HISTORY_LOST = 286;
 
 	/**
 	 * How many events the backlog probe asks for per round trip. The loop drains whatever
