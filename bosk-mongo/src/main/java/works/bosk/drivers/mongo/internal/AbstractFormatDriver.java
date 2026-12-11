@@ -469,9 +469,10 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		// missing, so fail and reload instead of waiting for writes we never see.
 		// A same-format refurbish keeps the epoch; the receiver's reload catches it.
 		collection.requireNoTransaction();
-		// A single absolute deadline for the whole attempt: the epoch reads, the
-		// probe, and the barrier wait stop at the same instant, so their combined
-		// time cannot exceed flushTimeout.
+		// A single budget for the whole attempt: the epoch reads, the probe, and
+		// the barrier wait all draw on it, so their combined time cannot exceed
+		// flushTimeout by much. The deadline is approximate: an operation already
+		// in flight can outlast it, but no later step starts after it.
 		long flushDeadline = System.nanoTime() + flushTimeout.toNanos();
 		requireExpectedEpoch(flushDeadline);
 		barrier.awaitCaughtUpTo(this::readCaughtUp, flushDeadline);
@@ -489,10 +490,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * for them in any case.
 	 * The root check covers a root deleted without replacing the collection.
 	 * <p>
-	 * Both reads are bounded by the flush's deadline, so a slow database cannot
-	 * spend the whole budget here and leave none for the probe and the barrier
-	 * wait.
+	 * Both reads draw on the flush's time budget, so a slow database cannot spend
+	 * the whole budget here and leave none for the probe and the barrier wait.
 	 *
+	 * @param deadlineNanos the flush's time budget, checked between the reads so
+	 * that a read already in flight can outlast it
 	 * @throws FormatChangedDuringFlushException if the manifest or root is
 	 * missing, unreadable, or carries another epoch
 	 * @throws FlushTimeoutException if the deadline passes
@@ -592,6 +594,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * up. Slowing the pace of updates instead actually tends to help us catch
 	 * up.
 	 *
+	 * @param deadlineNanos the flush's approximate time budget
 	 * @see <a href="https://www.mongodb.com/docs/manual/changeStreams/#event-notification">MongoDB change streams: Event Notification</a>
 	 */
 	private Frontier readCaughtUp(Frontier start, long deadlineNanos) throws FlushFailureException, InterruptedException {
@@ -607,13 +610,22 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			exception.initCause(e);
 			throw exception;
 		} catch (MongoException e) {
-			throw new FlushFailureException("Flush probe failed", e);
+			if (e.getCode() == CHANGE_STREAM_HISTORY_LOST) {
+				// The probe's start has aged out of the oplog, so no retry
+				// against the same barrier can succeed; a reload moves the
+				// frontier forward.
+				throw new OplogHistoryLostException("The oplog no longer contains the flush's starting point; reloading", e);
+			} else {
+				throw new FlushFailureException("Flush probe failed", e);
+			}
 		}
 	}
 
 	/**
 	 * Reads the probe source until it can name a frontier the barrier can be
 	 * asked to reach. See {@link #readCaughtUp} for the contract.
+	 *
+	 * @param deadlineNanos the flush's approximate time budget
 	 */
 	static Frontier probe(Frontier start, long deadlineNanos, ProbeSource source) throws FlushFailureException {
 		Frontier frontier = start;
@@ -777,6 +789,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			.cursor();
 	}
 
+	/**
+	 * Fails once the flush's time budget is spent. The deadline is a budget, not
+	 * a strict bound: an operation already in flight is allowed to finish, but no
+	 * later step starts.
+	 */
 	private static void checkDeadline(long deadlineNanos) throws FlushTimeoutException {
 		if (System.nanoTime() - deadlineNanos >= 0) {
 			throw new FlushTimeoutException("Timed out during flush");
@@ -789,6 +806,12 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * for 1ms instead.
 	 */
 	private static final long MIN_WAIT_MS = 1;
+
+	/**
+	 * MongoDB's error code for a change stream whose resume point has aged out
+	 * of the oplog.
+	 */
+	private static final int CHANGE_STREAM_HISTORY_LOST = 286;
 
 	/**
 	 * How many events the backlog probe asks for per round trip. The loop drains whatever

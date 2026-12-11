@@ -52,6 +52,12 @@ class MainDriverFlushClassificationTest {
 	}
 
 	@Test
+	void oplogHistoryLostNeedsReload() {
+		assertTrue(MainDriver.flushNeedsReload(
+			new OplogHistoryLostException("Outside the oplog", new MongoTimeoutException("Aged out"))));
+	}
+
+	@Test
 	void probeDatabaseFailureDoesNotNeedReload() {
 		assertFalse(MainDriver.flushNeedsReload(
 			new FlushFailureException("Probe failed", new MongoTimeoutException("No primary"))));
