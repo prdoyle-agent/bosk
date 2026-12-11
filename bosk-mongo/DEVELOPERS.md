@@ -560,7 +560,7 @@ transactions.
 
 #### Test deployments
 
-Most tests use `MongoService`, a single-node replica set. A test that needs
+Most tests use `SingleNodeMongoService`, a single-node replica set. A test that needs
 several members, an election, or a receiver following a secondary uses
 `MultiNodeMongoService` through `AbstractMultiNodeMongoDriverTest`: three
 `mongod` processes in one container, two electable members and one delayed

@@ -24,7 +24,7 @@ interface MongoTestService {
 	/**
 	 * Fails if a client with the given application name left a transaction open.
 	 *
-	 * @see MongoService#assertNoOpenTransactions(String)
+	 * @see SingleNodeMongoService#assertNoOpenTransactions(String)
 	 */
 	void assertNoOpenTransactions(String applicationName) throws InterruptedException;
 }
