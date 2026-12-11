@@ -23,6 +23,7 @@ import works.bosk.Entity;
 import works.bosk.Reference;
 import works.bosk.drivers.mongo.BsonSerializer;
 import works.bosk.drivers.mongo.MongoDriver;
+import works.bosk.drivers.mongo.exceptions.DisconnectedException;
 import works.bosk.drivers.mongo.internal.TestParameters.ParameterSet;
 import works.bosk.exceptions.InvalidTypeException;
 import works.bosk.exceptions.RetryableFlushException;
@@ -138,7 +139,7 @@ class MultiNodeFlushContractTest extends AbstractMultiNodeMongoDriverTest {
 					bosk.driver().submitReplacement(field, String.valueOf(next));
 					acknowledged.set(next);
 					next++;
-				} catch (RetryableUpdateException e) {
+				} catch (RetryableUpdateException | DisconnectedException e) {
 					// An election can fail a submit; the value is absolute, so
 					// submitting it again is safe after a short backoff.
 					backOffQuietly();
