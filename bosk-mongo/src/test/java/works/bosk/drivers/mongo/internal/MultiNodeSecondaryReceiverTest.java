@@ -49,9 +49,9 @@ import static works.bosk.testing.BoskTestUtils.boskName;
  * the write as visible.
  * <p>
  * The receiver holds its event on a latch, so the flush is observably waiting
- * for it rather than racing it. (A delayed replica is not an option here:
- * MongoDB omits delayed members from {@code hello}, so no replica-set client
- * can select one.)
+ * for it rather than racing it. (A delayed replica is not an option here: it
+ * must be hidden, and a hidden member is omitted from {@code hello}, so no
+ * replica-set client can select one.)
  */
 @InjectFields
 @MultiNodeMongo

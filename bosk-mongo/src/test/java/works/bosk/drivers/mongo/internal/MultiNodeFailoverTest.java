@@ -46,7 +46,7 @@ class MultiNodeFailoverTest extends AbstractMultiNodeMongoDriverTest {
 
 	@BeforeEach
 	void suppressExpectedWarnings() {
-		// The step-down disconnects the receiver, which is the point of the test.
+		// The step-down can disconnect the receiver while the flush retries.
 		suppressLogging(WARN, MainDriver.class, ChangeReceiver.class);
 	}
 

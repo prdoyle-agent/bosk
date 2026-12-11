@@ -345,10 +345,10 @@ A flush that fails, for example because the primary stepped down, is tried once
 more. A database failure does not disconnect the driver: MongoDB has already
 retried the failed read once, and the receiver manages its own connection, so
 the flush simply runs again, waiting for a new format driver if the receiver is
-reloading. A timeout is different: it means the receiver is not keeping up, so
-the driver disconnects and reloads before trying again. So is a flush that finds
-the format has changed, because then the receiver must reload before the state
-can be trusted.
+reloading. A timeout is different: it may mean the receiver is not keeping up,
+or that a slow epoch read used the budget, and reloading is the dependable
+recovery either way. So is a flush that finds the format has changed, because
+then the receiver must reload before the state can be trusted.
 A step-down therefore usually reaches the caller as a slow flush rather than an
 exception; only a second failure is reported, as `RetryableFlushException` when
 the cause is retryable.

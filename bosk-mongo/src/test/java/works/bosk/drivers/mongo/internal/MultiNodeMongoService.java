@@ -172,26 +172,6 @@ class MultiNodeMongoService implements MongoTestService {
 	}
 
 	/**
-	 * Stops a member from seeking election for a while, which is how a test
-	 * keeps an election from settling too soon.
-	 */
-	void freeze(int member, int seconds) {
-		LOGGER.debug("Freezing {} for {}s", memberAddress(member), seconds);
-		try (MongoClient client = MongoClients.create(memberSettings(member))) {
-			client.getDatabase("admin").runCommand(new Document("replSetFreeze", seconds));
-		} catch (MongoException e) {
-			LOGGER.debug("Freeze of {} ended with {}", memberAddress(member), e.toString());
-		}
-	}
-
-	/**
-	 * Undoes {@link #freeze(int, int)}.
-	 */
-	void unfreeze(int member) {
-		freeze(member, 0);
-	}
-
-	/**
 	 * The tag that selects a member through a read preference.
 	 */
 	static Document tagOf(int member) {
