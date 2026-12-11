@@ -469,10 +469,13 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		// missing, so fail and reload instead of waiting for writes we never see.
 		// A same-format refurbish keeps the epoch; the receiver's reload catches it.
 		collection.requireNoTransaction();
+		// The epoch reads are deliberately outside the deadline below. The
+		// deadline stops the probe and the barrier wait from each getting a
+		// fresh timeout; it is a budget, not a strict bound, and each read is
+		// already bounded by the client's operation timeout.
 		requireExpectedEpoch();
-		// A single absolute deadline for the whole attempt: the probe and the
-		// barrier wait stop at the same instant, so their combined time cannot
-		// exceed flushTimeout.
+		// A single budget for the probe and the barrier wait: both stop at the
+		// same instant, so their combined time cannot exceed flushTimeout.
 		long flushDeadline = System.nanoTime() + flushTimeout.toNanos();
 		barrier.awaitCaughtUpTo(this::readCaughtUp, flushDeadline);
 		LOGGER.debug("| Flush downstream");
@@ -488,26 +491,31 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * makes the receiver reload; its writes are state writes, so a flush waits
 	 * for them in any case.
 	 * The root check covers a root deleted without replacing the collection.
+	 * <p>
+	 * This runs before the flush's deadline starts, and is deliberately not part
+	 * of that budget: each read is bounded by the client's operation timeout,
+	 * and the deadline exists to stop the probe and the barrier wait multiplying
+	 * the timeout, not to interrupt a read already in flight.
 	 *
-	 * @throws FlushFailureException if the manifest or root is missing,
-	 * unreadable, or carries another epoch
+	 * @throws FormatChangedDuringFlushException if the manifest or root is
+	 * missing, unreadable, or carries another epoch
 	 */
-	private void requireExpectedEpoch() throws FlushFailureException {
+	private void requireExpectedEpoch() throws FormatChangedDuringFlushException {
 		BsonDocument manifestDocument = collection
 			.findLatest(new BsonDocument("_id", MANIFEST_ID))
 			.limit(1)
 			.first();
 		if (manifestDocument == null) {
-			throw new FlushFailureException("Manifest document is missing; reloading");
+			throw new FormatChangedDuringFlushException("Manifest document is missing; reloading");
 		}
 		Manifest manifest;
 		try {
 			manifest = formatter.decodeManifest(manifestDocument);
 		} catch (UnrecognizedFormatException e) {
-			throw new FlushFailureException("Manifest is no longer readable; reloading", e);
+			throw new FormatChangedDuringFlushException("Manifest is no longer readable; reloading", e);
 		}
 		if (!epoch.equals(manifest.epoch())) {
-			throw new FlushFailureException("Manifest epoch has changed; reloading");
+			throw new FormatChangedDuringFlushException("Manifest epoch has changed; reloading");
 		}
 		BsonDocument rootDocument = collection
 			.findLatest(rootDocumentsFilter())
@@ -515,11 +523,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			.limit(1)
 			.first();
 		if (rootDocument == null) {
-			throw new FlushFailureException("Root document is missing; reloading");
+			throw new FormatChangedDuringFlushException("Root document is missing; reloading");
 		}
 		BsonValue rootEpoch = rootDocument.get(DocumentFields.epoch.name());
 		if (!(rootEpoch instanceof BsonString s) || !s.getValue().equals(epoch.toString())) {
-			throw new FlushFailureException("Root document epoch has changed; reloading");
+			throw new FormatChangedDuringFlushException("Root document epoch has changed; reloading");
 		}
 	}
 
@@ -575,8 +583,8 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * after the flush begins; its frontier is therefore later than every update
 	 * acknowledged before the flush. It opens only once the backlog has found
 	 * something, so a flush with nothing outstanding does not add a cursor. If
-	 * {@code start} has aged out of the oplog, the probe fails and the flush
-	 * reloads instead of skipping events.
+	 * {@code start} has aged out of the oplog, the probe fails instead of
+	 * skipping events.
 	 * <p>
 	 * The probes use the query client rather than the change-stream client.
 	 * Every flush waits for {@code ChangeReceiver}, so a flood of flushes
@@ -584,6 +592,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * up. Slowing the pace of updates instead actually tends to help us catch
 	 * up.
 	 *
+	 * @param deadlineNanos the flush's approximate time budget
 	 * @see <a href="https://www.mongodb.com/docs/manual/changeStreams/#event-notification">MongoDB change streams: Event Notification</a>
 	 */
 	private Frontier readCaughtUp(Frontier start, long deadlineNanos) throws FlushFailureException, InterruptedException {
@@ -606,6 +615,8 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	/**
 	 * Reads the probe source until it can name a frontier the barrier can be
 	 * asked to reach. See {@link #readCaughtUp} for the contract.
+	 *
+	 * @param deadlineNanos the flush's approximate time budget
 	 */
 	static Frontier probe(Frontier start, long deadlineNanos, ProbeSource source) throws FlushFailureException {
 		Frontier frontier = start;
@@ -764,9 +775,16 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			.cursor();
 	}
 
+	/**
+	 * Fails once the flush's time budget is spent. The deadline is a budget, not
+	 * a strict bound: an operation already in flight is allowed to finish, and
+	 * the check stops the probe and the barrier wait from each starting with a
+	 * fresh timeout. It is not for bounding individual reads; the client's
+	 * operation timeout does that.
+	 */
 	private static void checkDeadline(long deadlineNanos) throws FlushTimeoutException {
 		if (System.nanoTime() - deadlineNanos >= 0) {
-			throw new FlushTimeoutException("Timed out probing the change stream");
+			throw new FlushTimeoutException("Timed out during flush");
 		}
 	}
 

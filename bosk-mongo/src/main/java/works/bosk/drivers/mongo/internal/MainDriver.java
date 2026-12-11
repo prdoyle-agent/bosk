@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import org.bson.BsonDocument;
 import org.bson.BsonString;
@@ -569,9 +570,10 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	@Override
 	public void flush() throws IOException, InterruptedException {
 		try {
-			this.<InterruptedException, IOException>doRetryableDriverOperation(() -> {
-				currentFormatDriver().flush();
-			}, "flush");
+			this.<InterruptedException, IOException>doRetryableDriverOperation(
+				() -> currentFormatDriver().flush(),
+				MainDriver::flushNeedsReload,
+				"flush");
 		} catch (IOException e) {
 			throw classifyFlushFailure(e, reinitializationTimeout);
 		} catch (RuntimeException e) {
@@ -579,8 +581,25 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		}
 	}
 
+	/**
+	 * Whether a failed flush attempt should disconnect and reload rather than
+	 * retry against the same driver. A failed database read doesn't mean the
+	 * receiver's stream is broken, so it retries; a timeout or a changed format
+	 * cannot be fixed by retrying.
+	 */
+	static boolean flushNeedsReload(Exception e) {
+		return e instanceof FlushTimeoutException
+			|| e instanceof FormatChangedDuringFlushException
+			|| (!(e instanceof FlushFailureException) && !(e instanceof MongoException));
+	}
+
 	static IOException classifyFlushFailure(IOException e, Duration retryAfter) {
 		if (e instanceof FlushTimeoutException) {
+			return new RetryableFlushException(e, retryAfter);
+		} else if (e instanceof FlushFailureException && e.getCause() instanceof MongoException) {
+			// The flush couldn't read the database, for example because a
+			// step-down left no primary to select. Nothing about the format is
+			// wrong, and the next attempt may find the new primary.
 			return new RetryableFlushException(e, retryAfter);
 		} else {
 			return e;
@@ -592,7 +611,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// Immediate-reconnect conditions aren't retryable-later conditions. If this
 			// escaped the receiver, it's a persistent format problem.
 			return new FlushFailureException(e);
-		} else if (e instanceof DisconnectedException) {
+		} else if (e instanceof DisconnectedException || e instanceof MongoException) {
 			return new RetryableFlushException(e, retryAfter);
 		} else {
 			return new FlushFailureException(e);
@@ -959,8 +978,12 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		doRetryableDriverOperation(ignored -> () -> operation.run(), description, args);
 	}
 
-	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(RetryableOperation<X,Y> operation, String description, Object... args) throws X,Y {
-		doRetryableDriverOperation(ignored -> operation, description, args);
+	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(RetryableOperation<X,Y> operation, Predicate<Exception> disconnectOnFailure, String description, Object... args) throws X,Y {
+		doRetryableDriverOperation(ignored -> operation, disconnectOnFailure, description, args);
+	}
+
+	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(Function<FormatDriver<R>, RetryableOperation<X,Y>> operationFactory, String description, Object... args) throws X,Y {
+		doRetryableDriverOperation(operationFactory, _ -> true, description, args);
 	}
 
 	/**
@@ -971,8 +994,14 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	 * receives the format driver that was current when the operation started,
 	 * so a failure in this operation doesn't tear down a replacement driver and
 	 * force an unnecessary reconnect cycle.
+	 * <p>
+	 * The operation also decides which failures mean the receiver can no longer
+	 * be trusted: those disconnect, wait for a new format driver, and retry,
+	 * while the rest just retry the operation. An update always takes the
+	 * cautious path; a flush, whose reads say nothing about the receiver, can
+	 * retry a database failure without forcing a reload.
 	 */
-	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(Function<FormatDriver<R>, RetryableOperation<X,Y>> operationFactory, String description, Object... args) throws X,Y {
+	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(Function<FormatDriver<R>, RetryableOperation<X,Y>> operationFactory, Predicate<Exception> disconnectOnFailure, String description, Object... args) throws X,Y {
 		try (var _ = beginDriverOperation(description, args)) {
 			FormatDriver<R> driverInUse = currentDrivers().formatDriver();
 			RetryableOperation<X,Y> operation = operationFactory.apply(driverInUse);
@@ -999,10 +1028,13 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 					Thread.interrupted();
 					LOGGER.debug("Interrupted during driver operation; will retry without disconnecting", e);
 					waitAndRetry(operation, description, args);
-				} else {
+				} else if (disconnectOnFailure.test(e)) {
 					LOGGER.debug("Unexpected exception; will disconnect and retry operation", e);
 					logTimeoutDiagnostics(description, e);
 					setDisconnectedDriver(e, driverInUse);
+					waitAndRetry(operation, description, args);
+				} else {
+					LOGGER.debug("Database operation failed; will retry without disconnecting", e);
 					waitAndRetry(operation, description, args);
 				}
 			} finally {
