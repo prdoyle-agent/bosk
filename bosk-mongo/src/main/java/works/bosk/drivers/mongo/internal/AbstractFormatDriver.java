@@ -614,7 +614,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 				// The probe's start has aged out of the oplog, so no retry
 				// against the same barrier can succeed; a reload moves the
 				// frontier forward.
-				throw new FlushProbeExpiredException("Flush probe start is outside the oplog; reloading", e);
+				throw new OplogHistoryLostException("The oplog no longer contains the flush's starting point; reloading", e);
 			} else {
 				throw new FlushFailureException("Flush probe failed", e);
 			}

@@ -585,12 +585,13 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	 * Whether a failed flush attempt should disconnect and reload rather than
 	 * retry against the same driver. A failed database read doesn't mean the
 	 * receiver's stream is broken, so it retries; a timeout, a changed format,
-	 * or a probe position that has aged out cannot be fixed by retrying.
+	 * or an oplog that no longer contains the flush's starting point cannot be
+	 * fixed by retrying.
 	 */
 	static boolean flushNeedsReload(Exception e) {
 		return e instanceof FlushTimeoutException
 			|| e instanceof FormatChangedDuringFlushException
-			|| e instanceof FlushProbeExpiredException
+			|| e instanceof OplogHistoryLostException
 			|| (!(e instanceof FlushFailureException) && !(e instanceof MongoException));
 	}
 
