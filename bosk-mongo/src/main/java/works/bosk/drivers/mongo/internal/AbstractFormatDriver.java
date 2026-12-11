@@ -583,8 +583,8 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * after the flush begins; its frontier is therefore later than every update
 	 * acknowledged before the flush. It opens only once the backlog has found
 	 * something, so a flush with nothing outstanding does not add a cursor. If
-	 * {@code start} has aged out of the oplog, the probe fails instead of
-	 * skipping events.
+	 * {@code start} has aged out of the oplog, the probe fails and the flush
+	 * reloads instead of skipping events.
 	 * <p>
 	 * The probes use the query client rather than the change-stream client.
 	 * Every flush waits for {@code ChangeReceiver}, so a flood of flushes
@@ -608,7 +608,14 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			exception.initCause(e);
 			throw exception;
 		} catch (MongoException e) {
-			throw new FlushFailureException("Flush probe failed", e);
+			if (e.getCode() == CHANGE_STREAM_HISTORY_LOST) {
+				// The probe's start has aged out of the oplog, so no retry
+				// against the same barrier can succeed; a reload moves the
+				// frontier forward.
+				throw new OplogHistoryLostException("The oplog no longer contains the flush's starting point; reloading", e);
+			} else {
+				throw new FlushFailureException("Flush probe failed", e);
+			}
 		}
 	}
 
@@ -794,6 +801,12 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * for 1ms instead.
 	 */
 	private static final long MIN_WAIT_MS = 1;
+
+	/**
+	 * MongoDB's error code for a change stream whose resume point has aged out
+	 * of the oplog.
+	 */
+	private static final int CHANGE_STREAM_HISTORY_LOST = 286;
 
 	/**
 	 * How many events the backlog probe asks for per round trip. The loop drains whatever
