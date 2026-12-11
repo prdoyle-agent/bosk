@@ -572,21 +572,26 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		try {
 			this.<InterruptedException, IOException>doRetryableDriverOperation(
 				() -> currentFormatDriver().flush(),
-				// A failed database read doesn't mean the receiver's change
-				// stream is broken. MongoDB already retried the read once, and
-				// the receiver handles its own reconnection, so try the flush
-				// again without tearing anything down. A timeout, by contrast,
-				// means the receiver isn't keeping up, and any other exception
-				// suggests a bug; both warrant the reload.
-				e -> e instanceof FlushTimeoutException
-					|| e instanceof FormatChangedDuringFlushException
-					|| (!(e instanceof FlushFailureException) && !(e instanceof MongoException)),
+				MainDriver::flushNeedsReload,
 				"flush");
 		} catch (IOException e) {
 			throw classifyFlushFailure(e, reinitializationTimeout);
 		} catch (RuntimeException e) {
 			throw classifyFlushFailure(e, reinitializationTimeout);
 		}
+	}
+
+	/**
+	 * Whether a failed flush attempt should disconnect and reload rather than
+	 * retry against the same driver. A failed database read doesn't mean the
+	 * receiver's stream is broken, so it retries; a timeout, a changed format,
+	 * or a probe position that has aged out cannot be fixed by retrying.
+	 */
+	static boolean flushNeedsReload(Exception e) {
+		return e instanceof FlushTimeoutException
+			|| e instanceof FormatChangedDuringFlushException
+			|| e instanceof FlushProbeExpiredException
+			|| (!(e instanceof FlushFailureException) && !(e instanceof MongoException));
 	}
 
 	static IOException classifyFlushFailure(IOException e, Duration retryAfter) {
