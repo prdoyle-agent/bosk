@@ -308,6 +308,10 @@ change stream for state writes at or after it, waiting for the receiver to
 submit every `writeId` the probe finds at the target time.
 Those reads draw on the flush's single deadline too, so a slow database cannot
 spend the whole budget before the probe and the barrier wait start.
+Deadlines here are budgets, not strict bounds: an operation already in flight
+can outlast one, and the checks only stop the flush from starting further work.
+That is also why a read does not carry its own `maxTimeMS`; the client's
+operation timeout bounds it.
 Those reads make a flush fail and reload when it can no longer follow the
 collection: another format has a different epoch, and a root deleted without
 replacement is missing. A same-format refurbish keeps the epoch and rewrites the

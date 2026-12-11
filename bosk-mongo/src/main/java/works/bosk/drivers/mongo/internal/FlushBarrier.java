@@ -104,6 +104,8 @@ class FlushBarrier {
 	/**
 	 * Waits until a frontier has been submitted, then returns it. The first
 	 * frontier is the initial state's, so this waits until a flush may start.
+	 *
+	 * @param deadlineNanos the flush's approximate time budget
 	 */
 	synchronized Frontier awaitSubmitted(long deadlineNanos) throws InterruptedException, FlushTimeoutException {
 		while (true) {
@@ -118,6 +120,8 @@ class FlushBarrier {
 	/**
 	 * Waits until the receiver has submitted every state write in {@code target},
 	 * using the caller's deadline.
+	 *
+	 * @param deadlineNanos the flush's approximate time budget
 	 */
 	synchronized void awaitSubmittedThrough(Frontier target, long deadlineNanos) throws InterruptedException, FlushTimeoutException {
 		while (true) {
@@ -141,6 +145,7 @@ class FlushBarrier {
 	 * then wait for it separately, each with its own deadline.
 	 *
 	 * @param read reads the change stream until it can name a frontier
+	 * @param deadlineNanos the flush's approximate time budget
 	 */
 	void awaitCaughtUpTo(ProbeRead read, long deadlineNanos) throws InterruptedException, FlushFailureException {
 		awaitSubmittedThrough(catchUpBound(read, deadlineNanos), deadlineNanos);
