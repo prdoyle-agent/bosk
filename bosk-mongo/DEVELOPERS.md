@@ -353,6 +353,14 @@ A step-down therefore usually reaches the caller as a slow flush rather than an
 exception; only a second failure is reported, as `RetryableFlushException` when
 the cause is retryable.
 
+Updates get the same treatment by their own route. A database failure during an
+update disconnects the driver, the receiver reloads, and the operation is
+retried once; only write-conflict exhaustion is reported as
+`RetryableUpdateException`, because that leaves the driver connected. A
+step-down that outlasts both attempts reaches the caller as
+`DisconnectedException`, which is the update-side signal that the driver is
+reconnecting and the update may need to be tried again.
+
 Flush's reads must come from the primary.
 Every write reaches the primary before it's acknowledged, so the primary is the
 only node guaranteed to reflect them all; a secondary can trail writes the client
