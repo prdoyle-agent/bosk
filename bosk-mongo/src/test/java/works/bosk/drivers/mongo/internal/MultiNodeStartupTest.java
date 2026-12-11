@@ -68,8 +68,9 @@ class MultiNodeStartupTest extends AbstractMultiNodeMongoDriverTest {
 			AbstractMongoDriverTest::initialState,
 			BoskConfig.<TestEntity>builder().driverFactory(driverFactory).build());
 
-		int stepCount = Math.min(2, steps.size());
-		assertEquals(List.of("changeStream", "snapshot"), steps.subList(0, stepCount),
+		assertTrue(steps.size() >= 2,
+			"The receiver must issue its change-stream and snapshot commands; saw " + steps);
+		assertEquals(List.of("changeStream", "snapshot"), steps.subList(0, 2),
 			"The receiver must open its change stream before the state snapshot");
 		assertTrue(Set.of("snapshot", "majority").contains(snapshotReadConcern),
 			"The snapshot must be a snapshot or majority read, whose time is a commit point, but the command carried readConcern "
