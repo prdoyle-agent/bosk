@@ -48,7 +48,6 @@ import static com.mongodb.client.model.changestream.OperationType.REPLACE;
 import static java.util.Collections.newSetFromMap;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
-import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.bson.BsonBoolean.FALSE;
 import static org.bson.BsonBoolean.TRUE;
 import static works.bosk.ReferenceUtils.isTaggedUnionCase;
@@ -502,7 +501,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		checkDeadline(deadlineNanos);
 		BsonDocument manifestDocument = collection
 			.findLatest(new BsonDocument("_id", MANIFEST_ID))
-			.maxTime(remainingMillis(deadlineNanos), MILLISECONDS)
 			.limit(1)
 			.first();
 		checkDeadline(deadlineNanos);
@@ -520,7 +518,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		}
 		BsonDocument rootDocument = collection
 			.findLatest(rootDocumentsFilter())
-			.maxTime(remainingMillis(deadlineNanos), MILLISECONDS)
 			.projection(fields(include(DocumentFields.epoch.name())))
 			.limit(1)
 			.first();
@@ -779,14 +776,6 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		if (System.nanoTime() - deadlineNanos >= 0) {
 			throw new FlushTimeoutException("Timed out during flush");
 		}
-	}
-
-	/**
-	 * The time left before the deadline, at least one millisecond, for a read
-	 * that must not outlast it.
-	 */
-	private static long remainingMillis(long deadlineNanos) {
-		return Math.max(1, MILLISECONDS.convert(deadlineNanos - System.nanoTime(), NANOSECONDS));
 	}
 
 	/**
