@@ -592,6 +592,11 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	static IOException classifyFlushFailure(IOException e, Duration retryAfter) {
 		if (e instanceof FlushTimeoutException) {
 			return new RetryableFlushException(e, retryAfter);
+		} else if (e instanceof FlushFailureException && e.getCause() instanceof MongoException) {
+			// The flush couldn't read the database, for example because a
+			// step-down left no primary to select. Nothing about the format is
+			// wrong, and the next attempt may find the new primary.
+			return new RetryableFlushException(e, retryAfter);
 		} else {
 			return e;
 		}
@@ -602,7 +607,7 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			// Immediate-reconnect conditions aren't retryable-later conditions. If this
 			// escaped the receiver, it's a persistent format problem.
 			return new FlushFailureException(e);
-		} else if (e instanceof DisconnectedException) {
+		} else if (e instanceof DisconnectedException || e instanceof MongoException) {
 			return new RetryableFlushException(e, retryAfter);
 		} else {
 			return new FlushFailureException(e);

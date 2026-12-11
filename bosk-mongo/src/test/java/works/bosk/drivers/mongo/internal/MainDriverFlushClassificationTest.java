@@ -1,5 +1,6 @@
 package works.bosk.drivers.mongo.internal;
 
+import com.mongodb.MongoTimeoutException;
 import java.io.IOException;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,22 @@ class MainDriverFlushClassificationTest {
 		FlushTimeoutException e = new FlushTimeoutException("Timed out");
 		RetryableFlushException result = assertInstanceOf(RetryableFlushException.class,
 			MainDriver.classifyFlushFailure(e, RETRY_AFTER));
+		assertEquals(RETRY_AFTER, result.retryAfter());
+	}
+
+	@Test
+	void flushFailureWithMongoCause_becomesRetryableFlush() {
+		FlushFailureException e = new FlushFailureException("Probe failed", new MongoTimeoutException("No primary"));
+		RetryableFlushException result = assertInstanceOf(RetryableFlushException.class,
+			MainDriver.classifyFlushFailure(e, RETRY_AFTER));
+		assertEquals(RETRY_AFTER, result.retryAfter());
+	}
+
+	@Test
+	void mongoException_becomesRetryableFlush() {
+		MongoTimeoutException e = new MongoTimeoutException("No primary");
+		RetryableFlushException result = assertInstanceOf(RetryableFlushException.class,
+			MainDriver.classifyFlushFailure((RuntimeException) e, RETRY_AFTER));
 		assertEquals(RETRY_AFTER, result.retryAfter());
 	}
 
