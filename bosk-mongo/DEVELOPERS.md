@@ -306,6 +306,10 @@ frontier. Sequoia advances it for each root-document state event it processes.
 the collection has not been rewritten, then captures the frontier and probes the
 change stream for state writes at or after it, waiting for the receiver to
 submit every `writeId` the probe finds at the target time.
+The flush uses one deadline for its operations rather than a duration per
+operation, so the timeout doesn't multiply with the number of operations.
+The epoch reads are deliberately outside it: they are a fixed pair, and each is
+bounded by the client's operation timeout.
 Those reads make a flush fail and reload when it can no longer follow the
 collection: another format has a different epoch, and a root deleted without
 replacement is missing. A same-format refurbish keeps the epoch and rewrites the
@@ -334,6 +338,27 @@ Each read starts where the previous one finished, or at the receiver's frontier
 if that is newer. A burst of flushes therefore reads each event once, rather
 than each read starting over from a receiver that has not caught up yet. The
 barrier remembers the last frontier a read reported for that purpose.
+
+A flush that fails, for example because the primary stepped down, is tried once
+more. A database failure does not disconnect the driver: MongoDB has already
+retried the failed read once, and the receiver manages its own connection, so
+the flush simply runs again, waiting for a new format driver if the receiver is
+reloading. A timeout is different: it may mean the receiver is not keeping up,
+or that a slow epoch read took the time, and reloading is the dependable
+recovery either way. So is a flush that finds the database content no longer
+matches this driver, because then the receiver must reload before the state can
+be trusted.
+A step-down therefore usually reaches the caller as a slow flush rather than an
+exception; only a second failure is reported, as `RetryableFlushException` when
+the cause is retryable.
+
+Updates get the same treatment by their own route. A database failure during an
+update disconnects the driver, the receiver reloads, and the operation is
+retried once; only write-conflict exhaustion is reported as
+`RetryableUpdateException`, because that leaves the driver connected. A
+step-down that outlasts both attempts reaches the caller as
+`DisconnectedException`, which is the update-side signal that the driver is
+reconnecting and the update may need to be tried again.
 
 Flush's reads must come from the primary.
 Every write reaches the primary before it's acknowledged, so the primary is the
