@@ -469,11 +469,12 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		// missing, so fail and reload instead of waiting for writes we never see.
 		// A same-format refurbish keeps the epoch; the receiver's reload catches it.
 		collection.requireNoTransaction();
-		requireExpectedEpoch();
-		// A single absolute deadline for the whole attempt: the probe and the
-		// barrier wait stop at the same instant, so their combined time cannot
-		// exceed flushTimeout.
+		// A single budget for the whole attempt: the epoch reads, the probe, and
+		// the barrier wait all draw on it, so their combined time cannot exceed
+		// flushTimeout by much. The deadline is approximate: an operation already
+		// in flight can outlast it, but no later step starts after it.
 		long flushDeadline = System.nanoTime() + flushTimeout.toNanos();
+		requireExpectedEpoch(flushDeadline);
 		barrier.awaitCaughtUpTo(this::readCaughtUp, flushDeadline);
 		LOGGER.debug("| Flush downstream");
 		downstream.flush();
@@ -488,15 +489,22 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * makes the receiver reload; its writes are state writes, so a flush waits
 	 * for them in any case.
 	 * The root check covers a root deleted without replacing the collection.
+	 * <p>
+	 * Both reads draw on the flush's time budget, so a slow database cannot spend
+	 * the whole budget here and leave none for the probe and the barrier wait.
 	 *
+	 * @param deadlineNanos the flush's time budget, checked between the reads so
+	 * that a read already in flight can outlast it
 	 * @throws FlushFailureException if the manifest or root is missing,
-	 * unreadable, or carries another epoch
+	 * unreadable, or carries another epoch, or if the deadline passes
 	 */
-	private void requireExpectedEpoch() throws FlushFailureException {
+	private void requireExpectedEpoch(long deadlineNanos) throws FlushFailureException {
+		checkDeadline(deadlineNanos);
 		BsonDocument manifestDocument = collection
 			.findLatest(new BsonDocument("_id", MANIFEST_ID))
 			.limit(1)
 			.first();
+		checkDeadline(deadlineNanos);
 		if (manifestDocument == null) {
 			throw new FlushFailureException("Manifest document is missing; reloading");
 		}
@@ -514,6 +522,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			.projection(fields(include(DocumentFields.epoch.name())))
 			.limit(1)
 			.first();
+		checkDeadline(deadlineNanos);
 		if (rootDocument == null) {
 			throw new FlushFailureException("Root document is missing; reloading");
 		}
@@ -584,6 +593,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * up. Slowing the pace of updates instead actually tends to help us catch
 	 * up.
 	 *
+	 * @param deadlineNanos the flush's approximate time budget
 	 * @see <a href="https://www.mongodb.com/docs/manual/changeStreams/#event-notification">MongoDB change streams: Event Notification</a>
 	 */
 	private Frontier readCaughtUp(Frontier start, long deadlineNanos) throws FlushFailureException, InterruptedException {
@@ -606,6 +616,8 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	/**
 	 * Reads the probe source until it can name a frontier the barrier can be
 	 * asked to reach. See {@link #readCaughtUp} for the contract.
+	 *
+	 * @param deadlineNanos the flush's approximate time budget
 	 */
 	static Frontier probe(Frontier start, long deadlineNanos, ProbeSource source) throws FlushFailureException {
 		Frontier frontier = start;
@@ -752,6 +764,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * it reports only writes that happened after it opened. That is what makes an
 	 * arrival a safe bound: the write it reports happened after the flush began,
 	 * so its frontier is later than every update acknowledged before the flush.
+	 * <p>
+	 * The cursor is on the primary, which is what makes that true. A secondary's
+	 * operation time can be behind writes acknowledged before the flush, so its
+	 * first arrival could be an earlier write, and returning it would let the
+	 * flush wait for less than it must.
 	 */
 	private MongoCursor<ChangeStreamDocument<BsonDocument>> openArrivalCursor() {
 		return collection.fromPrimary().watch(List.of(
@@ -764,9 +781,14 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			.cursor();
 	}
 
+	/**
+	 * Fails once the flush's time budget is spent. The deadline is a budget, not
+	 * a strict bound: an operation already in flight is allowed to finish, but no
+	 * later step starts.
+	 */
 	private static void checkDeadline(long deadlineNanos) throws FlushTimeoutException {
 		if (System.nanoTime() - deadlineNanos >= 0) {
-			throw new FlushTimeoutException("Timed out probing the change stream");
+			throw new FlushTimeoutException("Timed out during flush");
 		}
 	}
 
