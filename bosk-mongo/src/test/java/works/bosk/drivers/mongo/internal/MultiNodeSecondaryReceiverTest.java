@@ -97,7 +97,7 @@ class MultiNodeSecondaryReceiverTest extends AbstractMultiNodeMongoDriverTest {
 
 		assertEquals(multiNodeService.memberAddress(SECONDARY_MEMBER), receiverAddress.get(),
 			"The receiver must follow the secondary");
-		bosk.driver().flush();
+		flushUntilSuccess(bosk, INITIAL_FLUSH_BUDGET_MS);
 
 		holdEvents.set(true);
 		bosk.driver().submitReplacement(listing, expected);
@@ -170,4 +170,6 @@ class MultiNodeSecondaryReceiverTest extends AbstractMultiNodeMongoDriverTest {
 
 	private static final int EVENT_TIMEOUT_SECONDS = 10;
 	private static final long FLUSH_CHECK_MS = 500;
+
+	private static final long INITIAL_FLUSH_BUDGET_MS = 20_000;
 }

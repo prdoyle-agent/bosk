@@ -3,7 +3,6 @@ package works.bosk.drivers.mongo.internal;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.ReadPreference;
 import java.io.IOException;
-import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -106,7 +105,7 @@ class MultiNodeFlushContractTest extends AbstractMultiNodeMongoDriverTest {
 			MultiNodeFlushContractTest::initialState,
 			BoskConfig.<TestEntity>builder().driverFactory(driverFactory).build());
 		Reference<String> field = bosk.rootReference().then(String.class, TestEntity.Fields.string);
-		bosk.driver().flush();
+		flushUntilSuccess(bosk, INITIAL_FLUSH_BUDGET_MS);
 
 		AtomicLong acknowledged = new AtomicLong();
 		AtomicInteger stepDowns = new AtomicInteger();
@@ -184,7 +183,7 @@ class MultiNodeFlushContractTest extends AbstractMultiNodeMongoDriverTest {
 		assertNull(failure.get(), () -> "The stress run failed: " + failure.get());
 		assertTrue(stepDowns.get() >= 1, "The test must actually step down the primary");
 		assertTrue(acknowledged.get() > 0, "The writer must have submitted updates");
-		flushUntilSuccess(bosk);
+		flushUntilSuccess(bosk, FINAL_FLUSH_BUDGET_MS);
 		assertVisibleAtLeast(bosk, field, acknowledged.get());
 	}
 
@@ -204,32 +203,6 @@ class MultiNodeFlushContractTest extends AbstractMultiNodeMongoDriverTest {
 		}
 	}
 
-	/**
-	 * A step-down can make the first flush attempt fail; keep trying until one
-	 * succeeds, so the final visibility check always runs.
-	 */
-	private static void flushUntilSuccess(Bosk<TestEntity> bosk) throws InterruptedException {
-		long deadlineNanos = System.nanoTime() + FINAL_FLUSH_BUDGET_MS * 1_000_000L;
-		while (true) {
-			try {
-				bosk.driver().flush();
-				return;
-			} catch (RetryableFlushException e) {
-				if (System.nanoTime() - deadlineNanos >= 0) {
-					throw new AssertionError("The final flush did not succeed within " + FINAL_FLUSH_BUDGET_MS + "ms", e);
-				}
-				Thread.sleep(retryDelay(e));
-			} catch (IOException e) {
-				throw new AssertionError("The final flush failed", e);
-			}
-		}
-	}
-
-	private static long retryDelay(RetryableFlushException e) {
-		Duration retryAfter = e.retryAfter();
-		return Math.min(Math.max(1, retryAfter.toMillis()), FINAL_FLUSH_BUDGET_MS);
-	}
-
 	private static void backOffQuietly() {
 		try {
 			Thread.sleep(WRITER_RETRY_BACKOFF_MS);
@@ -244,5 +217,6 @@ class MultiNodeFlushContractTest extends AbstractMultiNodeMongoDriverTest {
 	private static final int FLUSHER_COUNT = 2;
 	private static final long GRACE_MS = 10_000;
 	private static final long WRITER_RETRY_BACKOFF_MS = 50;
+	private static final long INITIAL_FLUSH_BUDGET_MS = 20_000;
 	private static final long FINAL_FLUSH_BUDGET_MS = 20_000;
 }

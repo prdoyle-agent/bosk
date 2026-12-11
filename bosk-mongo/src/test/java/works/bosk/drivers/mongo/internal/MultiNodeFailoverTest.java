@@ -64,7 +64,7 @@ class MultiNodeFailoverTest extends AbstractMultiNodeMongoDriverTest {
 		ListingReference<TestEntity> listing = refs.listing();
 		Listing<TestEntity> expected = Listing.of(refs.catalog(), AbstractMongoDriverTest.entity123, AbstractMongoDriverTest.entity124);
 
-		bosk.driver().flush();
+		flushUntilSuccess(bosk, INITIAL_FLUSH_BUDGET_MS);
 		bosk.driver().submitReplacement(listing, expected);
 
 		AtomicReference<Throwable> flushFailure = new AtomicReference<>();
@@ -102,4 +102,6 @@ class MultiNodeFailoverTest extends AbstractMultiNodeMongoDriverTest {
 	private static final long FLUSH_SETTLE_MS = 500;
 	private static final int STEP_DOWN_SECONDS = 5;
 	private static final long FLUSH_JOIN_TIMEOUT_MS = 45_000;
+
+	private static final long INITIAL_FLUSH_BUDGET_MS = 20_000;
 }
