@@ -15,6 +15,7 @@ import works.bosk.Listing;
 import works.bosk.ListingReference;
 import works.bosk.drivers.mongo.internal.TestParameters.ParameterSet;
 import works.bosk.exceptions.InvalidTypeException;
+import works.bosk.exceptions.RetryableFlushException;
 import works.bosk.junit.InjectFields;
 import works.bosk.junit.InjectorMethod;
 import works.bosk.logback.ReplayLogsOnFailure;
@@ -23,16 +24,15 @@ import works.bosk.testing.drivers.state.TestEntity;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.slf4j.event.Level.WARN;
 import static works.bosk.testing.BoskTestUtils.boskName;
 
 /**
- * A step-down during a flush must not surface as an exception. The flush's
- * database failure is retried without disconnecting; the receiver reloads only
- * if it needs to. The receiver holds its event on a latch, so the flush is
- * observably waiting when the step-down happens.
+ * A step-down during a flush may surface as a retryable failure, but it must not
+ * tear down the receiver or fail the caller permanently. The receiver holds its
+ * event on a latch, so the flush is observably waiting when the step-down
+ * happens.
  */
 @InjectFields
 @MultiNodeMongo
@@ -46,7 +46,7 @@ class MultiNodeFailoverTest extends AbstractMultiNodeMongoDriverTest {
 
 	@BeforeEach
 	void suppressExpectedWarnings() {
-		// The step-down can disconnect the receiver while the flush retries.
+		// The step-down can disconnect the receiver if the flush fails retryably.
 		suppressLogging(WARN, MainDriver.class, ChangeReceiver.class);
 	}
 
@@ -103,7 +103,9 @@ class MultiNodeFailoverTest extends AbstractMultiNodeMongoDriverTest {
 		releaseEvent.countDown();
 		flusher.join(SECONDS.toMillis(EVENT_TIMEOUT_SECONDS));
 		assertFalse(flusher.isAlive(), "The flush must finish once the update is released");
-		assertNull(flushFailure.get(), () -> "The step-down must not fail the flush: " + flushFailure.get());
+		assertTrue(flushFailure.get() == null || flushFailure.get() instanceof RetryableFlushException,
+			() -> "The step-down must not fail the flush permanently: " + flushFailure.get());
+		flushUntilSuccess(bosk, INITIAL_FLUSH_BUDGET_MS);
 
 		try (var _ = bosk.readSession()) {
 			assertEquals(expected, listing.value(),

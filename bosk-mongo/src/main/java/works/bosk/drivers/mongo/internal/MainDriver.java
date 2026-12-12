@@ -587,13 +587,12 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	}
 
 	/**
-	 * Whether a failed flush attempt must rebuild the driver rather than retry
-	 * against the same one. A failed database read doesn't mean the receiver's
-	 * stream is broken, so it retries; a timeout, database content that no
-	 * longer matches this driver, or an oplog that no longer contains the
-	 * flush's starting point cannot be fixed by retrying against the same
-	 * barrier. A database failure that a retry could clear up is left to the
-	 * retry.
+	 * Whether a failed flush attempt must rebuild the driver rather than surface
+	 * the failure to the caller. A failed database read doesn't mean the
+	 * receiver's stream is broken, so it is reported as retryable; a timeout,
+	 * database content that no longer matches this driver, or an oplog that no
+	 * longer contains the flush's starting point cannot be fixed by retrying,
+	 * so the driver rebuilds instead.
 	 */
 	static boolean flushNeedsReload(Exception e) {
 		return switch (e) {
@@ -1021,16 +1020,16 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	 * force an unnecessary reconnect cycle.
 	 * <p>
 	 * The operation also decides which failures should rebuild the driver: those
-	 * disconnect, wait for a new format driver, and retry, while the rest just
-	 * retry the operation. An update always takes the cautious path; a flush,
+	 * disconnect, wait for a new format driver, and retry, while the rest are
+	 * reported to the caller. An update always takes the cautious path; a flush,
 	 * whose reads use neither the state tree nor the collection's epoch, can
-	 * retry a database failure without a reload.
+	 * surface a transient database failure without a reload.
 	 *
 	 * @param mustDisconnectOnFailure must return true when the operation has
-	 * attempted a write to the collection, or when a retry cannot plausibly
-	 * remedy the failure without reloading the state tree; for example, an oplog
-	 * that no longer contains the flush's starting point, or database content
-	 * that no longer matches this driver
+	 * attempted a write to the collection, or when the failure means the driver's
+	 * view must be rebuilt; for example, an oplog that no longer contains the
+	 * flush's starting point, or database content that no longer matches this
+	 * driver
 	 */
 	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(Function<FormatDriver<R>, RetryableOperation<X,Y>> operationFactory, Predicate<Exception> mustDisconnectOnFailure, String description, Object... args) throws X,Y {
 		try (var _ = beginDriverOperation(description, args)) {
@@ -1065,13 +1064,22 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 					setDisconnectedDriver(e, driverInUse);
 					waitAndRetry(operation, description, args);
 				} else {
-					LOGGER.debug("Operation failed without requiring a disconnect; will retry", e);
-					waitAndRetry(operation, description, args);
+					LOGGER.debug("Operation failed without requiring a disconnect; reporting it to the caller", e);
+					rethrow(e);
 				}
 			} finally {
 				LOGGER.debug("Finished operation " + description, args);
 			}
 		}
+	}
+
+	/**
+	 * Rethrows a failure without wrapping it. The operation's checked exceptions
+	 * are declared by its caller, which can handle the original type.
+	 */
+	@SuppressWarnings("unchecked")
+	private static <T extends Throwable> void rethrow(Throwable t) throws T {
+		throw (T) t;
 	}
 
 	/**

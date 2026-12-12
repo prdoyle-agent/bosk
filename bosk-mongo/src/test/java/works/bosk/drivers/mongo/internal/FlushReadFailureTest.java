@@ -13,12 +13,14 @@ import works.bosk.BoskConfig;
 import works.bosk.drivers.mongo.MongoDriverSettings;
 import works.bosk.drivers.mongo.internal.TestParameters.ParameterSet;
 import works.bosk.exceptions.InvalidTypeException;
+import works.bosk.exceptions.RetryableFlushException;
 import works.bosk.junit.InjectFields;
 import works.bosk.junit.InjectorMethod;
 import works.bosk.logback.ReplayLogsOnFailure;
 import works.bosk.testing.drivers.state.TestEntity;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static works.bosk.drivers.mongo.internal.TestParameters.SHORT_TIMESCALE;
 import static works.bosk.testing.BoskTestUtils.boskName;
@@ -27,9 +29,9 @@ import static works.bosk.testing.BoskTestUtils.boskName;
  * A flush's database reads can fail transiently, for example during a
  * step-down. That says nothing about the receiver's change stream: MongoDB
  * already retried the read once, and the receiver manages its own connection.
- * So the driver retries the flush without disconnecting, and a healthy
- * receiver is left alone. Before this behaviour, the failure tore down the
- * receiver and reloaded the whole state tree.
+ * So the driver reports the failure as retryable and leaves a healthy receiver
+ * alone; the caller decides when to try again. Before this behaviour, the
+ * failure tore down the receiver and reloaded the whole state tree.
  * <p>
  * A flush deadline timeout still disconnects: it may mean the receiver is not
  * keeping up, and reloading is the dependable recovery.
@@ -82,9 +84,10 @@ class FlushReadFailureTest extends AbstractMongoDriverTest {
 		assertTrue(connectionsBefore >= 1, "Expected the receiver to connect during initialization");
 
 		failNextManifestRead.set(true);
-		bosk.driver().flush();
+		assertThrows(RetryableFlushException.class, bosk.driver()::flush);
 
 		assertEquals(connectionsBefore, receiverConnections.get(),
 			"A flush read failure must not disconnect and reload the receiver");
+		bosk.driver().flush();
 	}
 }
