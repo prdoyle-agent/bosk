@@ -575,14 +575,33 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	@Override
 	public void flush() throws IOException, InterruptedException {
 		try {
-			this.<InterruptedException, IOException>doRetryableDriverOperation(() -> {
-				currentFormatDriver().flush();
-			}, "flush");
+			this.<InterruptedException, IOException>doRetryableDriverOperation(
+				() -> currentFormatDriver().flush(),
+				MainDriver::flushNeedsReload,
+				"flush");
 		} catch (IOException e) {
 			throw classifyFlushFailure(e, reinitializationTimeout);
 		} catch (RuntimeException e) {
 			throw classifyFlushFailure(e, reinitializationTimeout);
 		}
+	}
+
+	/**
+	 * Whether a failed flush attempt must rebuild the driver rather than retry
+	 * against the same one. A failed database read doesn't mean the receiver's
+	 * stream is broken, so it retries; a timeout or database content that no
+	 * longer matches this driver cannot be fixed by retrying against the same
+	 * barrier. A database failure that a retry could clear up is left to the
+	 * retry.
+	 */
+	static boolean flushNeedsReload(Exception e) {
+		return switch (e) {
+			case FlushTimeoutException _,
+				DatabaseContentException _ -> true;
+			case MongoException m -> !isTransientDatabaseFailure(m);
+			case FlushFailureException _ -> false;
+			default -> true;
+		};
 	}
 
 	/**
@@ -980,10 +999,6 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	 */
 	private void doRetryableUpdateOperation(Runnable operation, String description, Object... args) {
 		doRetryableDriverOperation(ignored -> () -> operation.run(), description, args);
-	}
-
-	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(RetryableOperation<X,Y> operation, String description, Object... args) throws X,Y {
-		doRetryableDriverOperation(operation, _ -> true, description, args);
 	}
 
 	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(RetryableOperation<X,Y> operation, Predicate<Exception> mustDisconnectOnFailure, String description, Object... args) throws X,Y {

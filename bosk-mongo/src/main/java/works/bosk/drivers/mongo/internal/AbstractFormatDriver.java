@@ -494,25 +494,25 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * and the deadline exists to stop the probe and the barrier wait from
 	 * multiplying the timeout, not to interrupt a read already in flight.
 	 *
-	 * @throws FlushFailureException if the manifest or root is
+	 * @throws DatabaseContentException if the manifest or root is
 	 * missing, unreadable, or carries another epoch
 	 */
-	private void requireExpectedEpoch() throws FlushFailureException {
+	private void requireExpectedEpoch() throws DatabaseContentException {
 		BsonDocument manifestDocument = collection
 			.findLatest(new BsonDocument("_id", MANIFEST_ID))
 			.limit(1)
 			.first();
 		if (manifestDocument == null) {
-			throw new FlushFailureException("Manifest document is missing; reloading");
+			throw new DatabaseContentException("Manifest document is missing; reloading");
 		}
 		Manifest manifest;
 		try {
 			manifest = formatter.decodeManifest(manifestDocument);
 		} catch (UnrecognizedFormatException e) {
-			throw new FlushFailureException("Manifest is no longer readable; reloading", e);
+			throw new DatabaseContentException("Manifest is no longer readable; reloading", e);
 		}
 		if (!epoch.equals(manifest.epoch())) {
-			throw new FlushFailureException("Manifest epoch has changed; reloading");
+			throw new DatabaseContentException("Manifest epoch has changed; reloading");
 		}
 		BsonDocument rootDocument = collection
 			.findLatest(rootDocumentsFilter())
@@ -520,11 +520,11 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 			.limit(1)
 			.first();
 		if (rootDocument == null) {
-			throw new FlushFailureException("Root document is missing; reloading");
+			throw new DatabaseContentException("Root document is missing; reloading");
 		}
 		BsonValue rootEpoch = rootDocument.get(DocumentFields.epoch.name());
 		if (!(rootEpoch instanceof BsonString s) || !s.getValue().equals(epoch.toString())) {
-			throw new FlushFailureException("Root document epoch has changed; reloading");
+			throw new DatabaseContentException("Root document epoch has changed; reloading");
 		}
 	}
 
@@ -580,8 +580,8 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 	 * after the flush begins; its frontier is therefore later than every update
 	 * acknowledged before the flush. It opens only once the backlog has found
 	 * something, so a flush with nothing outstanding does not add a cursor. If
-	 * {@code start} has aged out of the oplog, the probe fails and the flush
-	 * reloads instead of skipping events.
+	 * {@code start} has aged out of the oplog, the probe fails instead of
+	 * skipping events.
 	 * <p>
 	 * The probes use the query client rather than the change-stream client.
 	 * Every flush waits for {@code ChangeReceiver}, so a flood of flushes
