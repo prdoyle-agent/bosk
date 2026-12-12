@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import org.bson.BsonDocument;
 import org.bson.BsonString;
@@ -960,7 +961,15 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	}
 
 	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(RetryableOperation<X,Y> operation, String description, Object... args) throws X,Y {
-		doRetryableDriverOperation(ignored -> operation, description, args);
+		doRetryableDriverOperation(operation, _ -> true, description, args);
+	}
+
+	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(RetryableOperation<X,Y> operation, Predicate<Exception> mustDisconnectOnFailure, String description, Object... args) throws X,Y {
+		doRetryableDriverOperation(_ -> operation, mustDisconnectOnFailure, description, args);
+	}
+
+	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(Function<FormatDriver<R>, RetryableOperation<X,Y>> operationFactory, String description, Object... args) throws X,Y {
+		doRetryableDriverOperation(operationFactory, _ -> true, description, args);
 	}
 
 	/**
@@ -971,8 +980,20 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	 * receives the format driver that was current when the operation started,
 	 * so a failure in this operation doesn't tear down a replacement driver and
 	 * force an unnecessary reconnect cycle.
+	 * <p>
+	 * The operation also decides which failures should rebuild the driver: those
+	 * disconnect, wait for a new format driver, and retry, while the rest just
+	 * retry the operation. An update always takes the cautious path; a flush,
+	 * whose reads use neither the state tree nor the collection's epoch, can
+	 * retry a database failure without a reload.
+	 *
+	 * @param mustDisconnectOnFailure must return true when the operation has
+	 * attempted a write to the collection, or when a retry cannot plausibly
+	 * remedy the failure without reloading the state tree; for example, an oplog
+	 * that no longer contains the flush's starting point, or database content
+	 * that no longer matches this driver
 	 */
-	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(Function<FormatDriver<R>, RetryableOperation<X,Y>> operationFactory, String description, Object... args) throws X,Y {
+	private <X extends Exception, Y extends Exception> void doRetryableDriverOperation(Function<FormatDriver<R>, RetryableOperation<X,Y>> operationFactory, Predicate<Exception> mustDisconnectOnFailure, String description, Object... args) throws X,Y {
 		try (var _ = beginDriverOperation(description, args)) {
 			FormatDriver<R> driverInUse = currentDrivers().formatDriver();
 			RetryableOperation<X,Y> operation = operationFactory.apply(driverInUse);
@@ -999,10 +1020,13 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 					Thread.interrupted();
 					LOGGER.debug("Interrupted during driver operation; will retry without disconnecting", e);
 					waitAndRetry(operation, description, args);
-				} else {
+				} else if (mustDisconnectOnFailure.test(e)) {
 					LOGGER.debug("Unexpected exception; will disconnect and retry operation", e);
 					logTimeoutDiagnostics(description, e);
 					setDisconnectedDriver(e, driverInUse);
+					waitAndRetry(operation, description, args);
+				} else {
+					LOGGER.debug("Operation failed without requiring a disconnect; will retry", e);
 					waitAndRetry(operation, description, args);
 				}
 			} finally {
