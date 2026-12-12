@@ -3,6 +3,11 @@ package works.bosk.drivers.mongo.internal;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoException;
 import com.mongodb.MongoInterruptedException;
+import com.mongodb.MongoNodeIsRecoveringException;
+import com.mongodb.MongoNotPrimaryException;
+import com.mongodb.MongoServerUnavailableException;
+import com.mongodb.MongoSocketException;
+import com.mongodb.MongoTimeoutException;
 import com.mongodb.TransactionOptions;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
@@ -580,24 +585,38 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 		}
 	}
 
+	/**
+	 * Whether this database failure is the kind a retry may clear up: a timeout,
+	 * a lost connection, a step-down, or a server that is recovering. Other
+	 * client and server errors would simply repeat.
+	 */
+	private static boolean isTransientDatabaseFailure(MongoException e) {
+		return e instanceof MongoTimeoutException
+			|| e instanceof MongoSocketException
+			|| e instanceof MongoNotPrimaryException
+			|| e instanceof MongoNodeIsRecoveringException
+			|| e instanceof MongoServerUnavailableException;
+	}
+
 	static IOException classifyFlushFailure(IOException e, Duration retryAfter) {
-		if (e instanceof FlushTimeoutException) {
-			return new RetryableFlushException(e, retryAfter);
-		} else {
-			return e;
-		}
+		return switch (e) {
+			case FlushTimeoutException timeout -> new RetryableFlushException(timeout, retryAfter);
+			default -> e;
+		};
 	}
 
 	static IOException classifyFlushFailure(RuntimeException e, Duration retryAfter) {
-		if (e instanceof ImmediateReconnectException) {
-			// Immediate-reconnect conditions aren't retryable-later conditions. If this
-			// escaped the receiver, it's a persistent format problem.
-			return new FlushFailureException(e);
-		} else if (e instanceof DisconnectedException) {
-			return new RetryableFlushException(e, retryAfter);
-		} else {
-			return new FlushFailureException(e);
-		}
+		return switch (e) {
+			case ImmediateReconnectException immediate -> {
+				// Immediate-reconnect conditions aren't retryable-later conditions. If this
+				// escaped the receiver, it's a persistent format problem.
+				yield new FlushFailureException(immediate);
+			}
+			case DisconnectedException disconnected -> new RetryableFlushException(disconnected, retryAfter);
+			case MongoException m when isTransientDatabaseFailure(m) ->
+				new RetryableFlushException(m, retryAfter);
+			default -> new FlushFailureException(e);
+		};
 	}
 
 	/**
