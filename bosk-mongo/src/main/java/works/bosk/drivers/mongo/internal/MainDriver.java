@@ -633,6 +633,8 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				yield new FlushFailureException(immediate);
 			}
 			case DisconnectedException disconnected -> new RetryableFlushException(disconnected, retryAfter);
+			case MongoException m when isTransientDatabaseFailure(m) ->
+				new RetryableFlushException(m, retryAfter);
 			default -> new FlushFailureException(e);
 		};
 	}

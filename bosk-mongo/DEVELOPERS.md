@@ -349,7 +349,8 @@ recovery either way. So is a flush that finds the database content no longer
 matches this driver, because then the receiver must reload before the state can
 be trusted.
 A step-down therefore usually reaches the caller as a slow flush rather than an
-exception.
+exception; only a second failure is reported, as `RetryableFlushException` when
+the cause is retryable.
 
 Updates get the same treatment by their own route. A database failure during an
 update disconnects the driver, the receiver reloads, and the operation is
