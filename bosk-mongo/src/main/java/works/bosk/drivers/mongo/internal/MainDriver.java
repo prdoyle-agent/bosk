@@ -591,11 +591,14 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 	 * client and server errors would simply repeat.
 	 */
 	private static boolean isTransientDatabaseFailure(MongoException e) {
-		return e instanceof MongoTimeoutException
-			|| e instanceof MongoSocketException
-			|| e instanceof MongoNotPrimaryException
-			|| e instanceof MongoNodeIsRecoveringException
-			|| e instanceof MongoServerUnavailableException;
+		return switch (e) {
+			case MongoTimeoutException _,
+				MongoSocketException _,
+				MongoNotPrimaryException _,
+				MongoNodeIsRecoveringException _,
+				MongoServerUnavailableException _ -> true;
+			default -> false;
+		};
 	}
 
 	static IOException classifyFlushFailure(IOException e, Duration retryAfter) {
