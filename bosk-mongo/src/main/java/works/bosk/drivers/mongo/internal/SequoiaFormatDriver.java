@@ -57,6 +57,19 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 		BoskDriver downstream,
 		Identifier epoch
 	) {
+		this(boskInfo, collection, driverSettings, bsonSerializer, flushTimeout, downstream, epoch, () -> {});
+	}
+
+	SequoiaFormatDriver(
+		BoskInfo<R> boskInfo,
+		SessionCollection collection,
+		MongoDriverSettings driverSettings,
+		BsonSerializer bsonSerializer,
+		Duration flushTimeout,
+		BoskDriver downstream,
+		Identifier epoch,
+		Runnable beforeFlushWait
+	) {
 		super(
 			boskInfo.rootReference(),
 			boskInfo.context(),
@@ -64,7 +77,8 @@ final class SequoiaFormatDriver<R extends StateTreeNode> extends AbstractFormatD
 			collection,
 			downstream,
 			flushTimeout,
-			epoch
+			epoch,
+			beforeFlushWait
 		);
 		this.description = getClass().getSimpleName() + ": " + driverSettings;
 	}

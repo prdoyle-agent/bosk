@@ -15,10 +15,8 @@ import org.pcollections.HashTreePSet;
 import works.bosk.drivers.mongo.exceptions.DisconnectedException;
 import works.bosk.exceptions.FlushFailureException;
 
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -81,7 +79,8 @@ class FlushBarrierTest {
 
 	@Test
 	void markSubmittedAdvancesAndWakesWaiters() throws Exception {
-		FlushBarrier barrier = new FlushBarrier();
+		CountDownLatch waiting = new CountDownLatch(1);
+		FlushBarrier barrier = new FlushBarrier(waiting::countDown);
 		markEvent(barrier, 10);
 
 		CountDownLatch done = new CountDownLatch(1);
@@ -94,7 +93,7 @@ class FlushBarrierTest {
 			}
 		});
 
-		awaitWaiterEnqueued(barrier);
+		assertTrue(waiting.await(1, TimeUnit.SECONDS), "The waiter should block until the later frontier arrives");
 
 		markEvent(barrier, 20);
 		assertTrue(done.await(1, TimeUnit.SECONDS));
@@ -103,7 +102,8 @@ class FlushBarrierTest {
 
 	@Test
 	void twoWritesAtTheSameTimeAreBothRequired() throws Exception {
-		FlushBarrier barrier = new FlushBarrier();
+		CountDownLatch waiting = new CountDownLatch(1);
+		FlushBarrier barrier = new FlushBarrier(waiting::countDown);
 		BsonTimestamp time = ts(10);
 		BsonString writeId1 = writeId("w1");
 		BsonString writeId2 = writeId("w2");
@@ -121,8 +121,7 @@ class FlushBarrierTest {
 			}
 		});
 
-		awaitWaiterEnqueued(barrier);
-		assertFalse(done.await(100, MILLISECONDS),
+		assertTrue(waiting.await(1, SECONDS),
 			"The first write at the cluster time must not satisfy a frontier containing the second");
 
 		barrier.markSubmitted(time, writeId2);
@@ -184,7 +183,8 @@ class FlushBarrierTest {
 
 	@Test
 	void closeWakesWaitersWithDisconnectedException() throws Exception {
-		FlushBarrier barrier = new FlushBarrier();
+		CountDownLatch waiting = new CountDownLatch(1);
+		FlushBarrier barrier = new FlushBarrier(waiting::countDown);
 		markEvent(barrier, 10);
 
 		CountDownLatch failed = new CountDownLatch(1);
@@ -199,7 +199,7 @@ class FlushBarrierTest {
 			}
 		});
 
-		awaitWaiterEnqueued(barrier);
+		assertTrue(waiting.await(1, SECONDS), "The waiter should block until the barrier closes");
 		barrier.close();
 		assertTrue(failed.await(1, TimeUnit.SECONDS));
 		waiter.join();
@@ -207,7 +207,15 @@ class FlushBarrierTest {
 
 	@Test
 	void callersWaitingDuringAReadShareTheNextOne() throws Exception {
-		FlushBarrier barrier = new FlushBarrier();
+		CountDownLatch twoWaiting = new CountDownLatch(2);
+		CountDownLatch oneWaitingAgain = new CountDownLatch(1);
+		FlushBarrier barrier = new FlushBarrier(() -> {
+			if (twoWaiting.getCount() > 0) {
+				twoWaiting.countDown();
+			} else {
+				oneWaitingAgain.countDown();
+			}
+		});
 		markEvent(barrier, 10);
 		markEvent(barrier, 20);
 
@@ -236,11 +244,11 @@ class FlushBarrierTest {
 		for (int i = 0; i < 2; i++) {
 			waiters.add(Thread.ofPlatform().start(() -> catchUp(barrier, read, done, failure)));
 		}
-		awaitWaiterCount(barrier, 2);
+		assertTrue(twoWaiting.await(1, SECONDS), "Both callers should wait for the first read");
 
 		releaseFirstRead.countDown();
 		assertTrue(secondReadStarted.await(1, SECONDS));
-		awaitWaiterCount(barrier, 1);
+		assertTrue(oneWaitingAgain.await(1, SECONDS), "The other caller should wait for the second read");
 
 		releaseSecondRead.countDown();
 		assertTrue(done.await(1, SECONDS));
@@ -254,7 +262,8 @@ class FlushBarrierTest {
 
 	@Test
 	void failedReadDoesNotFailTheCallersWaitingForTheNextOne() throws Exception {
-		FlushBarrier barrier = new FlushBarrier();
+		CountDownLatch waiting = new CountDownLatch(1);
+		FlushBarrier barrier = new FlushBarrier(waiting::countDown);
 		markEvent(barrier, 10);
 		markEvent(barrier, 20);
 
@@ -295,7 +304,7 @@ class FlushBarrierTest {
 				waitingDone.countDown();
 			}
 		});
-		awaitWaiterCount(barrier, 1);
+		assertTrue(waiting.await(1, SECONDS), "The second caller should wait for the first read");
 
 		releaseFirstRead.countDown();
 		assertTrue(firstDone.await(1, SECONDS));
@@ -310,7 +319,8 @@ class FlushBarrierTest {
 
 	@Test
 	void aNewReadStartsWhereThePreviousOneFinished() throws Exception {
-		FlushBarrier barrier = new FlushBarrier();
+		CountDownLatch waiting = new CountDownLatch(1);
+		FlushBarrier barrier = new FlushBarrier(waiting::countDown);
 		markEvent(barrier, 10);
 
 		List<Frontier> starts = new CopyOnWriteArrayList<>();
@@ -337,7 +347,7 @@ class FlushBarrierTest {
 			}
 		});
 
-		awaitWaiterCount(barrier, 1);       // the first flush is waiting for ts(30)
+		assertTrue(waiting.await(1, SECONDS), "The first flush should wait for ts(30)");
 
 		barrier.awaitCaughtUpTo(read, runDeadline());
 
@@ -355,26 +365,6 @@ class FlushBarrierTest {
 			failure.compareAndSet(null, e);
 		} finally {
 			done.countDown();
-		}
-	}
-
-	private static void awaitWaiterCount(FlushBarrier barrier, int expected) throws InterruptedException {
-		long deadline = System.nanoTime() + SECONDS.toNanos(5);
-		while (barrier.waiterCount() != expected) {
-			if (System.nanoTime() > deadline) {
-				throw new AssertionError("Timed out waiting for " + expected + " flush waiters");
-			}
-			Thread.sleep(1);
-		}
-	}
-
-	private static void awaitWaiterEnqueued(FlushBarrier barrier) throws InterruptedException {
-		long deadline = System.nanoTime() + SECONDS.toNanos(5);
-		while (barrier.waiterCount() == 0) {
-			if (System.nanoTime() > deadline) {
-				throw new AssertionError("Timed out waiting for a flush waiter to block");
-			}
-			Thread.sleep(1);
 		}
 	}
 

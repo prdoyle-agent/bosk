@@ -17,6 +17,7 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static works.bosk.drivers.mongo.internal.TestParameters.LONG_TIMESCALE;
 import static works.bosk.testing.BoskTestUtils.boskName;
 
 /**
@@ -38,9 +39,7 @@ public class ChangeReceiverCloseTest extends AbstractMongoDriverTest {
 			Stream.of(MongoDriverSettings.DatabaseFormat.SEQUOIA),
 			Stream.of(TestParameters.EventTiming.NORMAL)
 		).map(b -> b.applyDriverSettings(s -> s
-			// Long enough that the "still waiting" check below can't race the
-			// timeout, but the test still finishes as soon as the setup is released.
-			.timescaleMS(2000)
+			.timescaleMS(LONG_TIMESCALE)
 		));
 	}
 
@@ -85,7 +84,8 @@ public class ChangeReceiverCloseTest extends AbstractMongoDriverTest {
 			100,
 			mongoService.client()
 				.getDatabase(driverSettings.database())
-				.getCollection(driverSettings.collection(), BsonDocument.class));
+				.getCollection(driverSettings.collection(), BsonDocument.class),
+			() -> {});
 		try {
 			assertTrue(setupStarted.await(10, SECONDS), "Connection setup never started");
 

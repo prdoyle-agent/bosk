@@ -95,6 +95,20 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 		BoskDriver downstream,
 		Identifier epoch
 	) {
+		this(boskInfo, collection, driverSettings, format, bsonSerializer, flushTimeout, downstream, epoch, () -> {});
+	}
+
+	PandoFormatDriver(
+		BoskInfo<R> boskInfo,
+		SessionCollection collection,
+		MongoDriverSettings driverSettings,
+		PandoFormat format,
+		BsonSerializer bsonSerializer,
+		Duration flushTimeout,
+		BoskDriver downstream,
+		Identifier epoch,
+		Runnable beforeFlushWait
+	) {
 		super(
 			boskInfo.rootReference(),
 			boskInfo.context(),
@@ -102,7 +116,8 @@ final class PandoFormatDriver<R extends StateTreeNode> extends AbstractFormatDri
 			collection,
 			downstream,
 			flushTimeout,
-			epoch
+			epoch,
+			beforeFlushWait
 		);
 		this.description = getClass().getSimpleName() + ": " + driverSettings;
 		this.boskInfo = boskInfo;

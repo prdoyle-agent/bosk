@@ -63,6 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.slf4j.event.Level.ERROR;
 import static org.slf4j.event.Level.WARN;
 import static works.bosk.ListingEntry.LISTING_ENTRY;
+import static works.bosk.drivers.mongo.internal.TestParameters.LONG_TIMESCALE;
 import static works.bosk.drivers.mongo.internal.TestParameters.SHORT_TIMESCALE;
 import static works.bosk.testing.BoskTestUtils.boskName;
 
@@ -561,7 +562,7 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		// Use a longer timescale so the flush has a generous timeout while it's blocked
 		// waiting for the gated event.
 		MongoDriverSettings longTimescaleSettings = driverSettings.toBuilder()
-			.timescaleMS(10 * SHORT_TIMESCALE)
+			.timescaleMS(LONG_TIMESCALE)
 			.build();
 		DriverFactory<TestEntity> longTimescaleFactory = DriverStack.of(
 			BoskLogFilter.withController(logController),
@@ -576,9 +577,17 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		AtomicBoolean armed = new AtomicBoolean(false);
 		AtomicInteger connectCount = new AtomicInteger();
 		AtomicInteger reconnects = new AtomicInteger();
+		AtomicBoolean armedForFlushWait = new AtomicBoolean(false);
+		CountDownLatch flushWaiting = new CountDownLatch(1);
 		BlockingGate eventGate = new BlockingGate("the change event for the interrupted flush");
 
-		MainDriver.modifyProbes(t -> t.withListenerFactory(downstream -> new ErrorRecordingChangeListener(errorRecorder, downstream) {
+		MainDriver.modifyProbes(t -> t
+			.withBeforeFlushWait(() -> {
+				if (armedForFlushWait.compareAndSet(true, false)) {
+					flushWaiting.countDown();
+				}
+			})
+			.withListenerFactory(downstream -> new ErrorRecordingChangeListener(errorRecorder, downstream) {
 				@Override
 				public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
 					if (armed.compareAndSet(true, false)) {
@@ -624,11 +633,10 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 					flushFailure.set(t);
 				}
 			});
+			armedForFlushWait.set(true);
 			flusher.start();
-
-			// Give the flush a moment to block in the flush barrier, then interrupt it
-			Thread.sleep(2 * SHORT_TIMESCALE);
-			assertTrue(flusher.isAlive(), "Flush should be blocked in the barrier before the interrupt");
+			assertTrue(flushWaiting.await(30, SECONDS),
+				"Flush should reach the wait for the gated event before the interrupt");
 			flusher.interrupt();
 
 			// Release the gated event so the flush can complete
@@ -688,7 +696,7 @@ public class ReconnectTest extends AbstractMongoDriverTest {
 		// Use a longer timescale so the retrying flush has a generous timeout while it's
 		// blocked waiting for the gated state application.
 		MongoDriverSettings longTimescaleSettings = driverSettings.toBuilder()
-			.timescaleMS(10 * SHORT_TIMESCALE)
+			.timescaleMS(LONG_TIMESCALE)
 			.build();
 		DriverFactory<TestEntity> longTimescaleFactory = DriverStack.of(
 			BoskLogFilter.withController(logController),

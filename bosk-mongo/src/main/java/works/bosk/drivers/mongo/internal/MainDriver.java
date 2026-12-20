@@ -265,7 +265,8 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				clients.changeStreamMaxAwaitTimeMS(),
 				changeStreamClient
 					.getDatabase(driverSettings.database())
-					.getCollection(driverSettings.collection(), BsonDocument.class)
+					.getCollection(driverSettings.collection(), BsonDocument.class),
+				testProbes.beforeEventProcessing()
 			);
 		}
 
@@ -1022,7 +1023,8 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				bsonSerializer,
 				flushTimeout,
 				downstream,
-				epoch
+				epoch,
+				testProbes.beforeFlushWait()
 			);
 			case PandoFormat pandoFormat -> new PandoFormatDriver<>(
 				boskInfo,
@@ -1032,7 +1034,8 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 				bsonSerializer,
 				flushTimeout,
 				downstream,
-				epoch);
+				epoch,
+				testProbes.beforeFlushWait());
 		};
 	}
 
@@ -1048,14 +1051,6 @@ public final class MainDriver<R extends StateTreeNode> implements MongoDriver {
 			argsWithContext[args.length] = boskInfo.name();
 			argsWithContext[args.length + 1] = boskInfo.instanceID();
 			LOGGER.debug(description + " w/{}@{}", argsWithContext);
-		}
-		if (driverSettings.testing().eventDelayMS() < 0) {
-			LOGGER.debug("| eventDelayMS {}ms ", driverSettings.testing().eventDelayMS());
-			try {
-				Thread.sleep(-driverSettings.testing().eventDelayMS());
-			} catch (InterruptedException e) {
-				LOGGER.debug("Sleep interrupted", e);
-			}
 		}
 		return ex;
 	}

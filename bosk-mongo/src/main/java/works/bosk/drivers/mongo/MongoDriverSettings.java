@@ -76,7 +76,6 @@ public class MongoDriverSettings {
 	@Default InitialDatabaseUnavailableMode initialDatabaseUnavailableMode = DISCONNECT;
 
 	@Default Experimental experimental = Experimental.builder().build();
-	@Default Testing testing = Testing.builder().build();
 
 	/**
 	 * Settings with no guarantee of long-term support.
@@ -85,20 +84,6 @@ public class MongoDriverSettings {
 	@Builder
 	public static class Experimental {
 		@Default OrphanDocumentMode orphanDocumentMode = HASTY;
-	}
-
-	/**
-	 * Settings not meant to be used in production.
-	 */
-	@Value
-	@Builder
-	public static class Testing {
-		/**
-		 * How long to sleep before processing each event.
-		 * If negative, sleeps before performing each driver operation
-		 * so that events have a chance to arrive first.
-		 */
-		@Default long eventDelayMS = 0;
 	}
 
 	public sealed interface DatabaseFormat

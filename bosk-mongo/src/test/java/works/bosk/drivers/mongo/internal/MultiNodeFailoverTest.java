@@ -53,9 +53,16 @@ class MultiNodeFailoverTest extends AbstractMultiNodeMongoDriverTest {
 	@Test
 	void flushInProgressSurvivesPrimaryStepDown() throws InvalidTypeException, IOException, InterruptedException {
 		AtomicBoolean holdEvents = new AtomicBoolean();
+		AtomicBoolean armFlushWait = new AtomicBoolean();
 		CountDownLatch eventHeld = new CountDownLatch(1);
 		CountDownLatch releaseEvent = new CountDownLatch(1);
+		CountDownLatch flushWaiting = new CountDownLatch(1);
 		MainDriver.setProbes(TestProbes.noop()
+			.withBeforeFlushWait(() -> {
+				if (armFlushWait.compareAndSet(true, false)) {
+					flushWaiting.countDown();
+				}
+			})
 			.withListenerFactory(listener -> new ForwardingChangeListener(listener) {
 				@Override
 				public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
@@ -95,8 +102,9 @@ class MultiNodeFailoverTest extends AbstractMultiNodeMongoDriverTest {
 				flushFailure.set(e);
 			}
 		});
-		flusher.join(FLUSH_CHECK_MS);
-		assertTrue(flusher.isAlive(), "The flush must still be waiting for the held update");
+		armFlushWait.set(true);
+		assertTrue(flushWaiting.await(EVENT_TIMEOUT_SECONDS, SECONDS),
+			"The flush must be waiting for the held update");
 
 		multiNodeService.stepDown(STEP_DOWN_SECONDS);
 
@@ -111,11 +119,8 @@ class MultiNodeFailoverTest extends AbstractMultiNodeMongoDriverTest {
 		}
 	}
 
-	// EVENT_TIMEOUT_SECONDS and INITIAL_FLUSH_BUDGET_MS are guards against a
-	// hang. FLUSH_CHECK_MS is expected to elapse: the flush must still be
-	// waiting when it does.
+	// EVENT_TIMEOUT_SECONDS and INITIAL_FLUSH_BUDGET_MS are guards against a hang.
 	private static final int EVENT_TIMEOUT_SECONDS = 10;
 	private static final int STEP_DOWN_SECONDS = 5;
-	private static final long FLUSH_CHECK_MS = 500;
 	private static final long INITIAL_FLUSH_BUDGET_MS = 20_000;
 }

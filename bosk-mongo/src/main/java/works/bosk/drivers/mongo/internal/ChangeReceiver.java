@@ -63,6 +63,7 @@ class ChangeReceiver implements Closeable {
 	private final Identifier boskID;
 	private final ChangeListener listener;
 	private final MongoDriverSettings settings;
+	private final Runnable beforeEventProcessing;
 	private final Thread.Builder threadBuilder = Thread.ofPlatform().name("bosk-mongo-change-receiver");
 	private final ScheduledExecutorService ex = Executors.newScheduledThreadPool(1, threadBuilder::unstarted);
 	private final Exception creationPoint;
@@ -77,11 +78,12 @@ class ChangeReceiver implements Closeable {
 	 */
 	private final ReentrantLock connectionSetupLock = new ReentrantLock();
 
-	ChangeReceiver(String boskName, Identifier boskID, ChangeListener listener, MongoDriverSettings settings, long changeStreamMaxAwaitTimeMS, MongoCollection<BsonDocument> collection) {
+	ChangeReceiver(String boskName, Identifier boskID, ChangeListener listener, MongoDriverSettings settings, long changeStreamMaxAwaitTimeMS, MongoCollection<BsonDocument> collection, Runnable beforeEventProcessing) {
 		this.boskName = boskName;
 		this.boskID = boskID;
 		this.listener = listener;
 		this.settings = settings;
+		this.beforeEventProcessing = beforeEventProcessing;
 		this.creationPoint = new Exception("Additional context: ChangeReceiver creation stack trace:");
 		this.collection = collection;
 		this.changeStreamMaxAwaitTimeMS = changeStreamMaxAwaitTimeMS;
@@ -462,14 +464,7 @@ class ChangeReceiver implements Closeable {
 	}
 
 	private void processEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
-		if (settings.testing().eventDelayMS() > 0) {
-			LOGGER.debug("| eventDelayMS {}ms ", settings.testing().eventDelayMS());
-			try {
-				Thread.sleep(settings.testing().eventDelayMS());
-			} catch (InterruptedException e) {
-				LOGGER.debug("| Interrupted");
-			}
-		}
+		beforeEventProcessing.run();
 		try {
 			MDC.put(MdcKeys.EVENT, "e" + EVENT_COUNTER.incrementAndGet());
 			synchronized (this) {

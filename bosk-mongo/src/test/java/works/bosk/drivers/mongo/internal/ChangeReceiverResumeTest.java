@@ -105,7 +105,7 @@ public class ChangeReceiverResumeTest extends AbstractMongoDriverTest {
 			}
 		};
 		ChangeReceiver receiver = new ChangeReceiver(
-			boskName(), Identifier.from("resume-test"), listener, driverSettings, 100, collection);
+			boskName(), Identifier.from("resume-test"), listener, driverSettings, 100, collection, () -> {});
 		try {
 			assertTrue(atTimeStarted.await(10, SECONDS), "Cursor must open from AtTime");
 			collection.insertOne(new BsonDocument("_id", new BsonString("first")));
@@ -155,7 +155,7 @@ public class ChangeReceiverResumeTest extends AbstractMongoDriverTest {
 			}
 		};
 		ChangeReceiver receiver = new ChangeReceiver(
-			boskName(), Identifier.from("setup-failure-test"), listener, driverSettings, 100, collection);
+			boskName(), Identifier.from("setup-failure-test"), listener, driverSettings, 100, collection, () -> {});
 		try {
 			assertTrue(disconnected.await(10, SECONDS), "Connection setup failure must disconnect the receiver");
 			assertEquals(setupFailure, disconnectCause.get(), "Setup failure must propagate unchanged");
@@ -212,7 +212,7 @@ public class ChangeReceiverResumeTest extends AbstractMongoDriverTest {
 			}
 		};
 		ChangeReceiver receiver = new ChangeReceiver(
-			boskName(), Identifier.from("now-after-resume-test"), listener, driverSettings, 100, collection);
+			boskName(), Identifier.from("now-after-resume-test"), listener, driverSettings, 100, collection, () -> {});
 		try {
 			assertTrue(oldEvent.await(10, SECONDS), "Initial AfterToken cursor must deliver the saved event");
 			receiver.interrupt();
@@ -305,7 +305,7 @@ public class ChangeReceiverResumeTest extends AbstractMongoDriverTest {
 			}
 		};
 		ChangeReceiver receiver = new ChangeReceiver(
-			boskName(), Identifier.from("open-failure-test"), listener, driverSettings, 100, failingCollection);
+			boskName(), Identifier.from("open-failure-test"), listener, driverSettings, 100, failingCollection, () -> {});
 		try {
 			assertTrue(outcome.await(10, SECONDS), "The open failure must be handled");
 			if (expectDisconnect) {
@@ -354,7 +354,7 @@ public class ChangeReceiverResumeTest extends AbstractMongoDriverTest {
 			listener,
 			driverSettings,
 			100,
-			collectionWithFailingNext(failure, secondCursorOpened));
+			collectionWithFailingNext(failure, secondCursorOpened), () -> {});
 		try {
 			if (expectDisconnect) {
 				assertTrue(disconnected.await(10, SECONDS), "The non-resumable read failure must disconnect the receiver");

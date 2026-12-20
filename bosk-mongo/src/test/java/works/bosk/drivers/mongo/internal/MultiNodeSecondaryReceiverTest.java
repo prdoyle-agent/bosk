@@ -56,8 +56,10 @@ class MultiNodeSecondaryReceiverTest extends AbstractMultiNodeMongoDriverTest {
 	private final AtomicReference<ServerAddress> receiverAddress = new AtomicReference<>();
 	private int secondaryMember;
 	private final AtomicBoolean holdEvents = new AtomicBoolean();
+	private final AtomicBoolean armFlushWait = new AtomicBoolean();
 	private final CountDownLatch eventHeld = new CountDownLatch(1);
 	private final CountDownLatch releaseEvent = new CountDownLatch(1);
+	private final CountDownLatch flushWaiting = new CountDownLatch(1);
 
 	@InjectorMethod
 	static Stream<ParameterSet> parameterSets() {
@@ -67,6 +69,11 @@ class MultiNodeSecondaryReceiverTest extends AbstractMultiNodeMongoDriverTest {
 	@Test
 	void flushWaitsForAReceiverFollowingASecondary() throws InvalidTypeException, IOException, InterruptedException {
 		MainDriver.setProbes(TestProbes.noop()
+			.withBeforeFlushWait(() -> {
+				if (armFlushWait.compareAndSet(true, false)) {
+					flushWaiting.countDown();
+				}
+			})
 			.withListenerFactory(listener -> new ForwardingChangeListener(listener) {
 				@Override
 				public void onEvent(ChangeStreamDocument<BsonDocument> event) throws UnprocessableEventException, CollectionRewrittenException {
@@ -108,8 +115,9 @@ class MultiNodeSecondaryReceiverTest extends AbstractMultiNodeMongoDriverTest {
 				flushFailure.set(e);
 			}
 		});
-		flusher.join(FLUSH_CHECK_MS);
-		assertTrue(flusher.isAlive(), "The flush must still be waiting for the held event");
+		armFlushWait.set(true);
+		assertTrue(flushWaiting.await(EVENT_TIMEOUT_SECONDS, SECONDS),
+			"The flush must be waiting for the held event");
 
 		releaseEvent.countDown();
 		flusher.join(SECONDS.toMillis(EVENT_TIMEOUT_SECONDS));
@@ -142,9 +150,7 @@ class MultiNodeSecondaryReceiverTest extends AbstractMultiNodeMongoDriverTest {
 			.addCommandListener(recorder));
 	}
 
-	// Generous guards against a hang, except FLUSH_CHECK_MS, which is expected
-	// to elapse: the flush must still be waiting when it does.
+	// Generous guards against a hang.
 	private static final int EVENT_TIMEOUT_SECONDS = 10;
-	private static final long FLUSH_CHECK_MS = 500;
 	private static final long INITIAL_FLUSH_BUDGET_MS = 20_000;
 }

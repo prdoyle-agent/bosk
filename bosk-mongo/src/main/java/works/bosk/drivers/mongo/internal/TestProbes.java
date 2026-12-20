@@ -31,6 +31,12 @@ import works.bosk.drivers.mongo.internal.MainDriver.MongoClientFactory;
  * <li>{@code prePublicationWaitAction}: performs an action before acquiring
  * the lock to wait for publication of a new format driver, allowing a race to
  * be induced where the driver is published and the waiting thread misses it.</li>
+ * <li>{@code beforeFlushWait}: runs on a flush thread just before it blocks in
+ * the flush barrier, allowing a test to observe that a flush is waiting
+ * without relying on elapsed time.</li>
+ * <li>{@code beforeEventProcessing}: runs on the receiver thread after reading
+ * a change event and before applying it, allowing a test to pause event
+ * processing without holding the receiver's monitor.</li>
  * <li>{@code beforeRefurbishDelete}: runs before the refurbish transaction
  * deletes the collection contents, allowing a race to be induced between a
  * refurbish and a concurrent write.</li>
@@ -58,6 +64,8 @@ record TestProbes(
 	MongoClientFactory clientFactory,
 	UnaryOperator<ChangeListener> listenerFactory,
 	Runnable prePublicationWaitAction,
+	Runnable beforeFlushWait,
+	Runnable beforeEventProcessing,
 	Runnable beforeRefurbishDelete,
 	Runnable beforeRefurbishLoad,
 	Runnable beforeInitialStateApplied,
@@ -69,7 +77,7 @@ record TestProbes(
 	Consumer<Throwable> onDisruption
 ) {
 	static TestProbes noop() {
-		return new TestProbes(MongoClientFactory.ALWAYS_CREATE, null, NOOP, NOOP, NOOP, NOOP, FindInterceptor.identity(), WriteInterceptor.identity(), WriteListener.identity(), CommitInterceptor.identity(), SessionInterceptor.identity(), NOOP_DISRUPTION);
+		return new TestProbes(MongoClientFactory.ALWAYS_CREATE, null, NOOP, NOOP, NOOP, NOOP, NOOP, NOOP, FindInterceptor.identity(), WriteInterceptor.identity(), WriteListener.identity(), CommitInterceptor.identity(), SessionInterceptor.identity(), NOOP_DISRUPTION);
 	}
 
 	/**

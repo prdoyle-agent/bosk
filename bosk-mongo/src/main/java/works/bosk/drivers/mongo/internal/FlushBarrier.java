@@ -46,7 +46,6 @@ class FlushBarrier {
 	 */
 	private @Nullable Frontier submittedThrough;
 	private boolean closed;
-	private int waiterCount;
 	/** The cohort that flush calls arriving now will wait for. */
 	private Cohort currentCohort = new Cohort();
 	/** Whether a read is running on behalf of a cohort. */
@@ -59,7 +58,14 @@ class FlushBarrier {
 	 */
 	private Frontier probeFrontier = Frontier.BEFORE_EVERYTHING;
 
+	private final Runnable beforeWait;
+
 	FlushBarrier() {
+		this(() -> {});
+	}
+
+	FlushBarrier(Runnable beforeWait) {
+		this.beforeWait = beforeWait;
 		LOGGER.debug("New flush barrier [{}]", identityHashCode(this));
 	}
 
@@ -380,12 +386,8 @@ class FlushBarrier {
 		if (remainingNanos <= 0) {
 			throw new FlushTimeoutException("Timed out waiting for " + description);
 		}
-		waiterCount++;
-		try {
-			TimeUnit.NANOSECONDS.timedWait(this, remainingNanos);
-		} finally {
-			waiterCount--;
-		}
+		beforeWait.run();
+		TimeUnit.NANOSECONDS.timedWait(this, remainingNanos);
 	}
 
 	private void throwIfClosed() {
@@ -398,13 +400,6 @@ class FlushBarrier {
 		LOGGER.debug("Closing [{}]", identityHashCode(this));
 		closed = true;
 		notifyAll();
-	}
-
-	/**
-	 * @return the number of threads currently blocked in this barrier
-	 */
-	synchronized int waiterCount() {
-		return waiterCount;
 	}
 
 	private static final Logger LOGGER = LoggerFactory.getLogger(FlushBarrier.class);

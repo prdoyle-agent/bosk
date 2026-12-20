@@ -43,9 +43,6 @@ public class TestParameters {
 				MongoDriverSettings.builder()
 					.preferredDatabaseFormat(format)
 					.timescaleMS(LONG_TIMESCALE)
-					.testing(MongoDriverSettings.Testing.builder()
-						.eventDelayMS(timing.eventDelayMS)
-						.build())
 					.database(dbName)
 			);
 		}
@@ -112,23 +109,11 @@ public class TestParameters {
 	}
 
 	public enum EventTiming {
-		NORMAL(0, ""),
+		NORMAL("");
 
-		/**
-		 * Updates are delayed to give events a chance to arrive first
-		 */
-		EARLY(-200, "_early"),
-
-		/**
-		 * Events are delayed to give other logic a chance to run first
-		 */
-		LATE(200, "_late");
-
-		final int eventDelayMS;
 		final String suffix;
 
-		EventTiming(int eventDelayMS, String suffix) {
-			this.eventDelayMS = eventDelayMS;
+		EventTiming(String suffix) {
 			this.suffix = suffix;
 		}
 	}

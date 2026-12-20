@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -49,8 +50,6 @@ import static works.bosk.testing.BoskTestUtils.boskName;
 @ReplayLogsOnFailure
 @InjectFields
 class RefurbishLocalStateTest extends AbstractMongoDriverTest {
-	private static final long EVENT_DELAY_MS = 1_000;
-
 	@InjectorMethod
 	static Stream<ParameterSet> parameterSets() {
 		return TestParameters.driverSettings(
@@ -69,18 +68,24 @@ class RefurbishLocalStateTest extends AbstractMongoDriverTest {
 		Refs writerRefs = writer.buildReferences(Refs.class);
 		Reference<String> writerRootString = writer.rootReference().then(String.class, "string");
 
-		// The victim's change-event processing is delayed, so the writer's update is
+		// Hold the victim's change-event processing, so the writer's update is
 		// still unapplied here when the refurbish loads it from the database.
-		MongoDriverSettings victimSettings = driverSettings.toBuilder()
-			.testing(MongoDriverSettings.Testing.builder().eventDelayMS(EVENT_DELAY_MS).build())
-			.build();
 		// Probes are captured when the driver is constructed, so set them first;
 		// they read the victim through this reference once it exists.
 		AtomicReference<Bosk<TestEntity>> victimRef = new AtomicReference<>();
 		AtomicReference<Refs> victimRefsRef = new AtomicReference<>();
 		AtomicReference<Catalog<TestEntity>> victimCatalogBefore = new AtomicReference<>();
+		AtomicBoolean holdNextEvent = new AtomicBoolean();
+		BlockingGate victimEventGate = new BlockingGate("the victim's change event");
 		BlockingGate refurbishGate = new BlockingGate("the refurbish load");
+		CountDownLatch refurbishLoaded = new CountDownLatch(1);
 		MainDriver.setProbes(TestProbes.noop()
+			.withBeforeEventProcessing(() -> {
+				if (holdNextEvent.compareAndSet(true, false)) {
+					victimEventGate.signal();
+					victimEventGate.awaitRelease(Duration.ofSeconds(60));
+				}
+			})
 			.withBeforeRefurbishLoad(() -> {
 				refurbishGate.signal();
 				refurbishGate.awaitRelease(Duration.ofSeconds(60));
@@ -93,10 +98,11 @@ class RefurbishLocalStateTest extends AbstractMongoDriverTest {
 					assertEquals(victimCatalogBefore.get(), victimRefsRef.get().catalog().value(),
 						"The victim should not have applied the writer's update yet");
 				}
+				refurbishLoaded.countDown();
 			}));
 		Bosk<TestEntity> victim;
 		try {
-			victim = newBosk(testInfo, victimSettings, "victim");
+			victim = newBosk(testInfo, driverSettings, "victim");
 		} finally {
 			MainDriver.resetProbes();
 		}
@@ -121,10 +127,19 @@ class RefurbishLocalStateTest extends AbstractMongoDriverTest {
 			refurbisher.start();
 			refurbishGate.awaitSignal(Duration.ofSeconds(30));
 
+			holdNextEvent.set(true);
 			writer.driver().submitReplacement(writerRefs.catalog(), newCatalog);
 			writer.driver().flush();
+			victimEventGate.awaitSignal(Duration.ofSeconds(30));
+
+			refurbishGate.release();
+			assertTrue(refurbishLoaded.await(30, SECONDS),
+				"The refurbish must load the state while the victim's event is held");
+			victimEventGate.release();
+			refurbisher.join(60_000);
 		} finally {
 			refurbishGate.release();
+			victimEventGate.release();
 			refurbisher.join(60_000);
 		}
 		assertFalse(refurbisher.isAlive(), "Refurbish should finish");

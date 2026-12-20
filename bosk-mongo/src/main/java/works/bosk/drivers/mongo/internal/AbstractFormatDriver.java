@@ -80,6 +80,19 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		Duration flushTimeout,
 		Identifier epoch
 	) {
+		this(rootRef, context, formatter, collection, downstream, flushTimeout, epoch, () -> {});
+	}
+
+	public AbstractFormatDriver(
+		RootReference<R> rootRef,
+		BoskContext context,
+		Formatter formatter,
+		SessionCollection collection,
+		BoskDriver downstream,
+		Duration flushTimeout,
+		Identifier epoch,
+		Runnable beforeFlushWait
+	) {
 		this.rootRef = rootRef;
 		this.context = context;
 		this.formatter = formatter;
@@ -87,7 +100,7 @@ abstract non-sealed class AbstractFormatDriver<R extends StateTreeNode> implemen
 		this.downstream = downstream;
 		this.flushTimeout = flushTimeout;
 		this.epoch = epoch;
-		this.barrier = new FlushBarrier();
+		this.barrier = new FlushBarrier(beforeFlushWait);
 	}
 
 	@Override

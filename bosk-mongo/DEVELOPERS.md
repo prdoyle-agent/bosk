@@ -670,6 +670,11 @@ and uses the `with` methods to set the ones it needs. The probes are:
 - `prePublicationWaitAction` runs before the driver acquires the lock to wait for
   publication of a new `FormatDriver`. It lets a test induce a race where the driver is
   published and the waiting thread misses it.
+- `beforeFlushWait` runs on a flush thread just before it blocks in the flush barrier,
+  so a test can observe that a flush is waiting without relying on elapsed time.
+- `beforeEventProcessing` runs on the receiver thread after reading a change event and
+  before applying it, so a test can pause event processing without holding the
+  receiver's monitor.
 - `beforeRefurbishDelete` runs before the refurbish transaction deletes the collection
   contents. It lets a test induce a race between a refurbish and a concurrent write.
 - `findInterceptor` sees every database read (the `filter`, the `ReadOptions`, and the
