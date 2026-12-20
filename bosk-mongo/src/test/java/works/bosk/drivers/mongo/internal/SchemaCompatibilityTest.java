@@ -32,6 +32,7 @@ import works.bosk.util.Classes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.slf4j.event.Level.WARN;
+import static works.bosk.drivers.mongo.internal.TestParameters.SHORT_TIMESCALE;
 import static works.bosk.testing.BoskTestUtils.boskName;
 
 
@@ -60,7 +61,8 @@ public class SchemaCompatibilityTest extends AbstractMongoDriverTest {
 
 	@InjectorMethod
 	static Stream<ParameterSet> parameterSets() {
-		return TestParameters.standardDriverSettings();
+		return TestParameters.standardDriverSettings()
+			.map(b -> b.applyDriverSettings(s -> s.timescaleMS(SHORT_TIMESCALE)));
 	}
 
 	@Test

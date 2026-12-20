@@ -26,6 +26,7 @@ import works.bosk.testing.drivers.state.TestEntity;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.slf4j.event.Level.WARN;
 import static works.bosk.TypeValidation.validateType;
+import static works.bosk.drivers.mongo.internal.TestParameters.SHORT_TIMESCALE;
 import static works.bosk.testing.BoskTestUtils.boskName;
 
 /**
@@ -59,7 +60,8 @@ public class ManifestTest extends AbstractMongoDriverTest {
 
 	@InjectorMethod
 	static Stream<ParameterSet> parameterSets() {
-		return TestParameters.standardDriverSettings();
+		return TestParameters.standardDriverSettings()
+			.map(b -> b.applyDriverSettings(s -> s.timescaleMS(SHORT_TIMESCALE)));
 	}
 
 	@Test

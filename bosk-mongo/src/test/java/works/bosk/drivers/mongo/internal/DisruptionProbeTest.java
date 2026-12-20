@@ -17,6 +17,7 @@ import works.bosk.testing.drivers.state.TestEntity;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static works.bosk.drivers.mongo.internal.TestParameters.SHORT_TIMESCALE;
 import static works.bosk.testing.BoskTestUtils.boskName;
 
 /**
@@ -30,7 +31,8 @@ class DisruptionProbeTest extends AbstractMongoDriverTest {
 
 	@InjectorMethod
 	static Stream<ParameterSet> parameterSets() {
-		return TestParameters.standardDriverSettings();
+		return TestParameters.standardDriverSettings()
+			.map(b -> b.applyDriverSettings(s -> s.timescaleMS(SHORT_TIMESCALE)));
 	}
 
 	@Test
