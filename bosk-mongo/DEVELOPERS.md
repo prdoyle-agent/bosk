@@ -688,6 +688,10 @@ The coordinating primitive is `BlockingGate` (in `lib-testing`): the background 
 calls `signal()` when it reaches the blocking point and blocks on `awaitRelease(...)`,
 and the test waits for the signal, does whatever it needs to do while the operation is
 paused, and then calls `release()`.
+Tests use gates, latches, and listener callbacks rather than sleeping or polling; timeouts
+on those waits are only hang guards. `timescaleMS` is restricted to `SHORT_TIMESCALE` for
+tests that actually wait for a driver timeout and `LONG_TIMESCALE` for tests that expect
+operations to proceed without timing out.
 
 These probes cover the interleavings we care about without wrapping the `MongoClient`.
 Fault injection is a separate concern. For errors that arise in our own code (such as
