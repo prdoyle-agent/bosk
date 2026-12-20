@@ -18,6 +18,7 @@ import works.bosk.junit.InjectorMethod;
 import works.bosk.logback.ReplayLogsOnFailure;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static works.bosk.drivers.mongo.internal.SingleNodeMongoService.FailureMode.PARTITION;
@@ -48,7 +49,7 @@ public class ChangeStreamLivenessTest extends AbstractMongoDriverTest {
 
 	@Test
 	@DisruptsMongoProxy
-	void deadSocket_surfacesInsteadOfBlockingForever(TestInfo testInfo) throws InterruptedException {
+	void deadSocket_surfacesInsteadOfBlockingForever(TestInfo testInfo) {
 		ClientSettings clients = ClientSettings.derive(mongoService.clientSettings(testInfo), driverSettings);
 		try (MongoClient client = MongoClients.create(clients.changeStream())) {
 			MongoCollection<BsonDocument> collection = client
@@ -60,9 +61,11 @@ public class ChangeStreamLivenessTest extends AbstractMongoDriverTest {
 				long pollInterval = clients.changeStreamMaxAwaitTimeMS();
 
 				// A healthy idle stream answers within each poll interval, so it
-				// must not trip the socket read timeout.
-				Thread.sleep(3 * pollInterval);
-				assertDoesNotThrow(cursor::tryNext, "A healthy idle change stream must not time out");
+				// must not trip the socket read timeout. The tryNext call itself
+				// waits out one poll interval.
+				assertDoesNotThrow(
+					() -> assertNull(cursor.tryNext(), "An idle change stream must have no event yet"),
+					"A healthy idle change stream must not time out");
 
 				// Now make the socket go silent. The database stays reachable,
 				// so a freshly opened change stream would work.

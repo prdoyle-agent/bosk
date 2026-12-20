@@ -6,7 +6,6 @@ import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
@@ -79,17 +78,6 @@ abstract class MongoDriverFixture {
 	void clearTearDown(TestInfo testInfo) {
 		logTest("/=== Start", testInfo);
 		tearDownActions = new ArrayDeque<>();
-//		tearDownActions.addLast(() ->  {
-//			try {
-//				LOGGER.debug("Sleeping after teardown");
-//				Thread.sleep(10_000);
-//			} catch (InterruptedException e) {
-//				LOGGER.debug("Interrupted", e);
-//				Thread.interrupted();
-//			} finally {
-//				LOGGER.debug("Done sleeping");
-//			}
-//		});
 	}
 
 	/**
@@ -150,15 +138,11 @@ abstract class MongoDriverFixture {
 				bosk.driver().flush();
 				return;
 			} catch (RetryableFlushException e) {
-				long remainingNanos = deadlineNanos - System.nanoTime();
-				if (remainingNanos <= 0) {
-					throw new AssertionError("Flush did not succeed within " + budgetMs + "ms", e);
-				}
-				long retryAfterNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(1, e.retryAfter().toMillis()));
-				TimeUnit.NANOSECONDS.sleep(Math.min(retryAfterNanos, remainingNanos));
 				if (System.nanoTime() - deadlineNanos >= 0) {
 					throw new AssertionError("Flush did not succeed within " + budgetMs + "ms", e);
 				}
+				// Retry immediately; this helper does not model an application's
+				// backoff delay.
 			} catch (IOException e) {
 				throw new AssertionError("Flush failed", e);
 			}

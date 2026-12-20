@@ -30,7 +30,6 @@ import static com.mongodb.client.model.Filters.exists;
 import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Sorts.ascending;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
-import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -85,12 +84,8 @@ class ChangeStreamFrontierTest extends AbstractMongoDriverTest {
 				session.commitTransaction();
 			}
 
-			long deadline = System.nanoTime() + SECONDS.toNanos(30);
-			while (events.size() < transactionDocuments && System.nanoTime() < deadline) {
-				ChangeStreamDocument<BsonDocument> event = cursor.tryNext();
-				if (event != null) {
-					events.add(event);
-				}
+			for (int i = 0; i < transactionDocuments; i++) {
+				events.add(cursor.next());
 			}
 		}
 
@@ -134,25 +129,15 @@ class ChangeStreamFrontierTest extends AbstractMongoDriverTest {
 		database.createCollection(driverSettings.collection());
 		collection.insertOne(stateWrite("w1"));
 
-		List<ChangeStreamDocument<BsonDocument>> events = new ArrayList<>();
 		try (MongoChangeStreamCursor<ChangeStreamDocument<BsonDocument>> cursor =
 				collection.watch(List.of(match(lastWriteFilter())))
 					.maxAwaitTime(200, MILLISECONDS)
 					.cursor()) {
 			collection.insertOne(stateWrite("w2"));
 
-			long deadline = System.nanoTime() + SECONDS.toNanos(30);
-			while (events.isEmpty() && System.nanoTime() < deadline) {
-				ChangeStreamDocument<BsonDocument> event = cursor.tryNext();
-				if (event != null) {
-					events.add(event);
-				}
-			}
+			assertEquals(stateWrite("w2"), cursor.next().getFullDocument(),
+				"The cursor must not replay writes made before it opened");
 		}
-
-		assertEquals(List.of(stateWrite("w2")),
-			events.stream().map(ChangeStreamDocument::getFullDocument).toList(),
-			"The cursor must not replay writes made before it opened");
 	}
 
 	private static BsonDocument stateWrite(String suffix) {

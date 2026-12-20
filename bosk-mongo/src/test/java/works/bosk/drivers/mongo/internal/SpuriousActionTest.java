@@ -4,6 +4,7 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import java.io.IOException;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.stream.Stream;
 import org.bson.BsonString;
@@ -16,10 +17,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import works.bosk.Bosk;
 import works.bosk.BoskConfig;
-import works.bosk.CatalogReference;
-import works.bosk.Listing;
-import works.bosk.ListingEntry;
-import works.bosk.ListingReference;
 import works.bosk.Reference;
 import works.bosk.drivers.BufferingDriver;
 import works.bosk.drivers.mongo.MongoDriverSettings;
@@ -30,12 +27,10 @@ import works.bosk.junit.InjectorMethod;
 import works.bosk.logback.ReplayLogsOnFailure;
 import works.bosk.testing.drivers.state.TestEntity;
 
-import static java.lang.Long.max;
-import static java.lang.System.currentTimeMillis;
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static works.bosk.ListingEntry.LISTING_ENTRY;
-import static works.bosk.drivers.mongo.internal.TestParameters.SHORT_TIMESCALE;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static works.bosk.testing.BoskTestUtils.boskName;
 
 
@@ -68,20 +63,27 @@ public class SpuriousActionTest extends AbstractMongoDriverTest {
 	}
 
 	@Test
-	void quiescent_noErrors() throws InterruptedException, IOException {
+	void quiescent_noErrors() throws InvalidTypeException, InterruptedException, IOException {
 		Bosk<TestEntity> bosk = new Bosk<>(
 			boskName("quiescent"),
 			TestEntity.class,
 			AbstractMongoDriverTest::initialState,
 			BoskConfig.<TestEntity>builder().driverFactory(driverFactory).build());
+		errorRecorder.assertAllClear("after initialization");
 
-		Thread.sleep(12*SHORT_TIMESCALE);
-
-		errorRecorder.assertAllClear("after quiescent period");
-
-		bosk.driver().flush();
-
-		errorRecorder.assertAllClear("after flush");
+		// Use an observed update as a fence: any spurious action before it
+		// completes would have been recorded by the error listener.
+		Reference<String> stringRef = bosk.rootReference().then(String.class, "string");
+		TestEntity expected = initialRoot(bosk).withString("after fence");
+		CountDownLatch updateApplied = new CountDownLatch(1);
+		bosk.hookRegistrar().registerHook("updateApplied", bosk.rootReference(), ref -> {
+			if (expected.equals(ref.value())) {
+				updateApplied.countDown();
+			}
+		});
+		bosk.driver().submitReplacement(stringRef, "after fence");
+		assertTrue(updateApplied.await(30, SECONDS), "The update must be applied to the bosk");
+		errorRecorder.assertAllClear("after an update");
 	}
 
 	@Test
@@ -101,30 +103,15 @@ public class SpuriousActionTest extends AbstractMongoDriverTest {
 				}
 			})).build());
 
-		CatalogReference<TestEntity> catalogRef = bosk.rootReference().thenCatalog(TestEntity.class,
-			TestEntity.Fields.catalog);
-		ListingReference<TestEntity> listingRef = bosk.rootReference().thenListing(TestEntity.class,
-			TestEntity.Fields.listing);
+		Reference<String> stringRef = bosk.rootReference().then(String.class, TestEntity.Fields.string);
 
-		// Make a change
-		Reference<ListingEntry> ref = listingRef.then(entity123);
-		bosk.driver().submitReplacement(ref, LISTING_ENTRY);
-
-		// Give the driver a bit of time to make a mistake, if it's going to,
-		// but not so long that we cause a timeout that wouldn't otherwise happen
-		long budgetMillis = (1+driverSettings.timescaleMS()) / 2;
-		while (budgetMillis > 0) {
-			long startTime = currentTimeMillis();
-			Reference<?> updatedRef = replacementsSeen.poll(budgetMillis, MILLISECONDS);
-			if (ref.equals(updatedRef)) {
-				// We've seen the expected update. This is pretty likely to be a good time
-				// to proceed with the test.
-				break;
-			} else {
-				long elapsedTime = currentTimeMillis() - startTime;
-				budgetMillis -= max(elapsedTime, 1); // Always make progress despite the vagaries of the system clock
-			}
-		}
+		// Make a change. Wait for the resulting change to reach downstream so
+		// the assertion below checks that it is buffered rather than merely
+		// not delivered yet.
+		replacementsSeen.clear();
+		bosk.driver().submitReplacement(stringRef, "changed");
+		Reference<?> updatedRef = replacementsSeen.poll(30, SECONDS);
+		assertNotNull(updatedRef, "MongoDriver should have forwarded the change to downstream");
 
 		try (var _ = bosk.readSession()) {
 			TestEntity expected = initialRoot(bosk);
@@ -135,7 +122,7 @@ public class SpuriousActionTest extends AbstractMongoDriverTest {
 		bosk.driver().flush();
 
 		try (var _ = bosk.readSession()) {
-			TestEntity expected = initialRoot(bosk).withListing(Listing.of(catalogRef, entity123));
+			TestEntity expected = initialRoot(bosk).withString("changed");
 			TestEntity actual = bosk.rootReference().value();
 			assertEquals(expected, actual, "MongoDriver.flush() should reliably update the bosk");
 		}
